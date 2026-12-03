@@ -33,6 +33,16 @@ void octans_broad_format_rule_ini(const octans_hid_info_t *info,
                                   wchar_t *out,
                                   size_t out_cap);
 
+/** Return 1 if any interface in the same physical device group (group_key) exposes HID
+ *  LampArray (Usage Page 0x0059). Used by broad scan to keep system lighting hardware out
+ *  of protocol probing; exported for unit tests.
+ *  中文：若同一物理设备组（group_key）中有任一接口暴露 HID LampArray
+ *  （Usage Page 0x0059）则返回 1。broad scan 用它把系统灯光硬件排除在协议探测之外；
+ *  为单元测试而导出。 */
+int octans_broad_group_has_lighting(const octans_hid_info_t *ifaces,
+                                    size_t iface_count,
+                                    const char *group_key);
+
 /**
  * Broadly probe unhit vendor-HID interfaces (`UsagePage >= 0xFF00`) against matching
  * ODM protocol templates.

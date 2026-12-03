@@ -42,9 +42,35 @@ struct octans_engine {
     octans_user_rule_t user_rules[OCTANS_MAX_USER_RULES];
     size_t user_rule_count;
     octans_broad_cache_t broad_cache;
+    int auto_probe_unknown; /* effective policy for this poll, resolved in octans_engine_poll() */
+                            /* 中文：本次轮询实际生效的探测策略，在 octans_engine_poll() 中解析。 */
     octans_sc900_session_t sc900_sessions[OCTANS_MAX_DEVICES];
     HANDLE poll_mutex;
 };
+
+/* Strictly parse [Scan] AutoProbeUnknown from config.ini: only the exact integer 1 enables
+ * unknown-device broad probing. Leading/trailing whitespace is ignored; every other value
+ * (0, -1, 2, 100, 1x, +1, 0x1, abc, empty, missing) is treated as disabled. A truncated key
+ * (buffer full) is also treated as disabled.
+ * 严格解析 config.ini 的 [Scan] AutoProbeUnknown：仅整数 1 开启未知设备自动探测；
+ * 忽略首尾空白；其余任何值（0、-1、2、100、1x、+1、0x1、abc、空、缺失）一律关闭；
+ * 缓冲区截断同样视为关闭。 */
+static int engine_read_auto_probe_unknown(const octans_engine_t *eng) {
+    wchar_t raw[64];
+    size_t len;
+    wchar_t *s;
+    DWORD n = GetPrivateProfileStringW(L"Scan", L"AutoProbeUnknown", L"", raw,
+                                       (DWORD)(sizeof(raw) / sizeof(raw[0])), eng->ini_path);
+    if (n == 0u || n >= (DWORD)(sizeof(raw) / sizeof(raw[0]))) return 0; /* missing, empty or truncated */
+    s = raw;
+    while (*s == L' ' || *s == L'\t' || *s == L'\r' || *s == L'\n') ++s;
+    len = wcslen(s);
+    while (len > 0u && (s[len - 1u] == L' ' || s[len - 1u] == L'\t' || s[len - 1u] == L'\r' ||
+                        s[len - 1u] == L'\n')) {
+        s[--len] = L'\0';
+    }
+    return (len == 1u && s[0] == L'1') ? 1 : 0;
+}
 
 static const char *kind_to_str(octans_device_kind_t k) {
     switch (k) {
@@ -236,6 +262,27 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
         if (eng->cfg.debug_log) {
             fprintf(stderr, "[octans] enumerated %zu HID interface(s)\n", eng->iface_count);
         }
+    }
+
+    /* [Scan] AutoProbeUnknown: broad discovery writes private 64-byte frames to *any*
+     * interface whose Usage Page >= 0xFF00, so it may only run with explicit opt-in.
+     * Only the exact integer 1 (surrounding whitespace ignored) enables it; a missing,
+     * unreadable, truncated or any other value is treated as disabled. This is resolved
+     * on every poll so a config.ini edit takes effect on the next refresh without
+     * clearing caches or re-enumerating (which must never re-enable probing).
+     * 中文：broad discovery 会向任何 Usage Page >= 0xFF00 的接口写入私有 64 字节帧，
+     * 因此只有 config.ini 中明确写为整数 1（可带首尾空白）才开启；缺失、不可读、
+     * 被截断或其他任何值一律视为关闭。每次轮询都重新解析，使配置修改在下次刷新生效，
+     * 且清缓存/重新枚举绝不会重新打开探测。 */
+    if (eng->cfg.auto_probe_unknown != 0) {
+        /* Only the exact value 1 force-enables; any other non-zero value force-disables.
+         * 仅当 cfg.auto_probe_unknown 恰好为 1 时强制开启；其他非零值强制关闭。 */
+        eng->auto_probe_unknown = (eng->cfg.auto_probe_unknown == 1) ? 1 : 0;
+    } else {
+        eng->auto_probe_unknown = engine_read_auto_probe_unknown(eng);
+    }
+    if (eng->cfg.debug_log) {
+        fprintf(stderr, "[octans] auto_probe_unknown=%d\n", eng->auto_probe_unknown);
     }
 
     octans_proto_reading_t readings[64];
@@ -445,8 +492,11 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
         readings[rcount++] = r;
     }
 
-    /* Broad Discovery: probe unhit vendor-HID groups once and cache hits to devices.ini */
-    if (rcount < 64) {
+    /* Broad Discovery: opt-in only. Enumeration and descriptor reads above always happen;
+     * only the protocol probe frames are gated here (see [Scan] AutoProbeUnknown).
+     * 中文：Broad Discovery 仅在显式开启时运行。上面的枚举与描述符读取始终执行，
+     * 这里只对协议探测帧做门禁（见 [Scan] AutoProbeUnknown）。 */
+    if (rcount < 64 && eng->auto_probe_unknown) {
         size_t broad_n = octans_broad_scan_unknowns(
             eng->ifaces, eng->iface_count, group_hit, &eng->broad_cache,
             eng->devices_ini_path, eng->cfg.debug_log,

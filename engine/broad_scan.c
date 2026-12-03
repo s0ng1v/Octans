@@ -124,6 +124,32 @@ void octans_broad_format_rule_ini(const octans_hid_info_t *info,
     out[out_cap - 1] = L'\0';
 }
 
+/* HID LampArray (Usage Page 0x0059) is the Windows lighting-control collection. Devices that
+ * expose it (motherboard RGB / fan / cooler controllers, lit docks) are system lighting
+ * hardware, not battery peripherals. Broad scan skips such devices so that it never sends
+ * its vendor-specific probe frames to lighting hardware, which may react visibly. This only
+ * affects the broad-scan probe frames: other Octans paths (standard HID reads, user rules
+ * and protocol-table matching) are not covered by this exclusion.
+ * build_group_key() strips "mi_" and "col" segments, so all interfaces of one device share
+ * the same group_key.
+ * 中文：HID LampArray（Usage Page 0x0059）是 Windows 的灯光控制集合。暴露它的设备
+ * （主板 RGB / 风扇 / 水冷控制器、带灯底座）属于系统灯光硬件而非电池外设。broad scan
+ * 会跳过这类设备，避免向灯光硬件发送厂商私有探测帧（这类设备可能出现可见反应）。
+ * 该排除只针对 broad-scan 的探测帧；Octans 的其他路径（标准 HID 读取、用户规则、
+ * 协议表匹配）不受影响。
+ * build_group_key() 会剔除 "mi_" 与 "col" 段，同一设备的所有接口共享同一 group_key。
+ */
+int octans_broad_group_has_lighting(const octans_hid_info_t *ifaces,
+                                    size_t iface_count,
+                                    const char *group_key) {
+    if (!ifaces || iface_count == 0u || !group_key || !group_key[0]) return 0;
+    for (size_t k = 0; k < iface_count; ++k) {
+        if (strcmp(ifaces[k].group_key, group_key) != 0) continue;
+        if (ifaces[k].usage_page == 0x0059u) return 1;
+    }
+    return 0;
+}
+
 static size_t select_candidates(const octans_hid_info_t *info,
                                 octans_proto_variant_t out[6]) {
     size_t n = 0;
@@ -198,6 +224,11 @@ size_t octans_broad_scan_unknowns(const octans_hid_info_t *ifaces,
         if (group_hit[i] || info->vid == 0u || info->is_system_exclusive) continue;
         if (info->vid == OCTANS_LOGITECH_VID) continue;
         if (info->usage_page < 0xFF00u) continue;
+/* Skip the whole physical device if any of its interfaces is a LampArray, so broad scan keeps
+ * its vendor probe frames away from system lighting hardware.
+ * 中文：只要同一物理设备有任一接口是 LampArray，就整组跳过，避免 broad scan 向系统灯光硬件发送厂商探测帧。
+ */
+        if (octans_broad_group_has_lighting(ifaces, iface_count, info->group_key)) continue;
 
         uint64_t gh = hash_group_key(info->group_key);
         if (cache_contains(cache, gh)) continue;
