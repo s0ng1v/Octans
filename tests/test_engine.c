@@ -12,6 +12,7 @@
 #include "../engine/hidpp.h"
 #include "../engine/merge.h"
 #include "../engine/user_rules.h"
+#include "../engine/broad_scan.h"
 
 static int g_tests_run = 0;
 static int g_tests_failed = 0;
@@ -4780,6 +4781,49 @@ static void test_v1228_issues_batch(void) {
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
 }
 
+/* broad scan must never probe system lighting hardware: any interface in the same physical
+ * device group (group_key) exposing HID LampArray (Usage Page 0x0059) excludes the group.
+ * Pure in-memory; no HID device is opened or written. */
+static void test_broad_group_lighting(void) {
+    octans_hid_info_t same[2];
+    octans_hid_info_t diff[2];
+    memset(same, 0, sizeof(same));
+    memset(diff, 0, sizeof(diff));
+
+    /* Case 1: same group_key, one interface exposes 0x0059 -> whole group excluded.
+     * 中文：同一 group_key 下有一个接口暴露 0x0059，整组都应被排除。 */
+    strcpy(same[0].group_key, "vid_2f4c&pid_1020&abc");
+    same[0].usage_page = 0x0059u;   /* HID LampArray */
+    same[0].usage = 0x0001u;
+    strcpy(same[1].group_key, "vid_2f4c&pid_1020&abc");
+    same[1].usage_page = 0xFF01u;   /* vendor collection that would otherwise be probed */
+    same[1].usage = 0x0001u;
+    ASSERT_EQ_INT(1, octans_broad_group_has_lighting(same, 2, same[1].group_key));
+
+    /* Case 2: 0x0059 lives in another group_key -> this group must not be excluded.
+     * 中文：0x0059 属于另一个 group_key，本组不应被排除。 */
+    strcpy(diff[0].group_key, "vid_2f4c&pid_1020&abc");
+    diff[0].usage_page = 0x0059u;
+    strcpy(diff[1].group_key, "vid_1234&pid_5678&xyz");
+    diff[1].usage_page = 0xFF01u;
+    ASSERT_EQ_INT(0, octans_broad_group_has_lighting(diff, 2, diff[1].group_key));
+    ASSERT_EQ_INT(1, octans_broad_group_has_lighting(diff, 2, diff[0].group_key));
+
+    /* Case 3: group without any LampArray interface -> not excluded.
+     * 中文：组内没有任何 LampArray 接口，不应被排除。 */
+    ASSERT_EQ_INT(0, octans_broad_group_has_lighting(same, 1, "vid_1234&pid_5678&xyz"));
+
+    /* Case 4 (boundary): empty / NULL group key -> no exclusion.
+     * 中文：边界情况——空串或 NULL 的 group_key，不做排除。 */
+    ASSERT_EQ_INT(0, octans_broad_group_has_lighting(diff, 2, ""));
+    ASSERT_EQ_INT(0, octans_broad_group_has_lighting(diff, 2, NULL));
+
+    /* Case 5 (boundary): NULL interface array or zero count -> no exclusion.
+     * 中文：边界情况——接口数组为 NULL 或数量为 0，不做排除。 */
+    ASSERT_EQ_INT(0, octans_broad_group_has_lighting(NULL, 0, "vid_2f4c&pid_1020&abc"));
+    ASSERT_EQ_INT(0, octans_broad_group_has_lighting(same, 0, same[1].group_key));
+}
+
 int main(void) {
     test_checksums_and_curves();
     test_hidpp();
@@ -4825,6 +4869,7 @@ int main(void) {
     test_v1226_aj199_eweadn_a5_and_audit();
     test_logitech_pro_x_superlight();
     test_v1228_issues_batch();
+    test_broad_group_lighting();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);
