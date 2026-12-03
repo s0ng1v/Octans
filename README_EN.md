@@ -51,6 +51,17 @@
 
 ---
 
+### Scan & Probe Configuration
+
+`config.ini` accepts `[Scan] AutoProbeUnknown`, which gates automatic 64-byte vendor probe frames for unclaimed peripherals:
+
+- the key lives in **`config.ini` only** (`devices.ini` is used for user rules);
+- the default is off (missing, unreadable or `0` = disabled); only `1` re-enables automatic broad probing, while the LampArray group exclusion still applies;
+- `-1` forces it off (useful to pin the setting for one run);
+- `octans-cli discover` is **NOT** covered by this switch and still actively probes unclaimed HID interfaces, so run it only when you really need to.
+
+> 中文：`config.ini` 新增 `[Scan] AutoProbeUnknown` 开关：仅存在于 `config.ini`；默认关闭，设为 `1` 才会重新启用自动 broad probing（LampArray 整组排除仍生效）；`-1` 强制关闭；`octans-cli discover` 不受保护，仍会主动探测。
+
 ## Download & Install
 
 Download the installer **`Octans-Setup-v1.2.30.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
