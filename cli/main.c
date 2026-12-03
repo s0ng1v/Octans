@@ -69,6 +69,11 @@ static void print_usage(void) {
         "  octans-cli.exe list [--json] [--debug]         Query all peripherals once\n"
         "  octans-cli.exe watch [--interval MS] [--json]  Poll continuously on hotplug/timer\n"
         "  octans-cli.exe discover                        Broad-scan unknown vendor HIDs\n"
+        "      WARNING: discover sends private vendor probe frames to eligible unclaimed\n"
+        "      interfaces with UsagePage >= 0xFF00, except groups exposing a 0x0059\n"
+        "      LampArray. It is NOT gated by [Scan] AutoProbeUnknown.\n"
+        "      Only run discover when you really need to actively probe unclaimed HID\n"
+        "      interfaces: it can disturb devices that reuse those usages.\n"
         "  octans-cli.exe test-rule <ini_path>            Test external devices.ini rule file\n"
         "  octans-cli.exe --once [--json] [--debug]       Alias for `list`\n"
         "  octans-cli.exe --version                       Print version\n",
