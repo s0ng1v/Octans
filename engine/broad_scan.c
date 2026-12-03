@@ -165,6 +165,10 @@ static size_t select_candidates(const octans_hid_info_t *info,
     } else if (up == 0xFF60u && u == 0x0061u && out_l >= 32u && in_l >= 32u) {
         if (out_l >= 63u) out[n++] = VAR_KB_LEOBOG_BYTECH;
         out[n++] = VAR_KB_VIA_RAW;
+        /* Some generic 2.4G keyboards (e.g. Colorful Qingyu 98 Pro, 05AC:024F)
+           expose a 33-byte 0xFF60 interface that speaks the 0xAA block-read
+           protocol instead of VIA. */
+        if (in_l == 33u && out_l == 33u) out[n++] = VAR_INDEP_AULA_KBD_AA;
     } else if (up == 0xFF80u && out_l >= 32u && in_l >= 32u) {
         out[n++] = VAR_KB_MCHOSE_QHW;
         out[n++] = VAR_INDEP_AULA_KBD_AA;
