@@ -383,6 +383,12 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     cfg.poll_interval_ms = 15000u;
     cfg.passive_listen_ms = 250u;
     cfg.debug_log = 0;
+    /* 0 = follow [Scan] AutoProbeUnknown in config.ini (missing -> disabled). The engine reads
+     * the key itself, so GUI, CLI and tests share one parsing path; setting it explicitly keeps
+     * the GUI semantics visible and immune to future zero-init changes.
+     * 中文：0 = 跟随 config.ini 的 [Scan] AutoProbeUnknown（缺失即关闭）。解析由引擎完成，
+     * GUI/CLI/测试共用同一条路径；这里显式赋值使 GUI 语义可见，且不受未来零初始化改动影响。 */
+    cfg.auto_probe_unknown = 0;
     cfg.ui_notify = octans_ui_on_devices_changed;
 
     g_app.eng = octans_engine_create(&cfg);
