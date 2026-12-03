@@ -42,6 +42,13 @@ typedef struct octans_config {
     uint32_t poll_interval_ms;    /**< Default poll interval (0 = 15000 ms). */
     uint32_t passive_listen_ms;   /**< Passive listen budget per silent device (0 = 250 ms). */
     int debug_log;                /**< Non-zero to log diagnostics to stderr. */
+    int auto_probe_unknown;       /**< 0 = follow [Scan] AutoProbeUnknown in config.ini
+                                       (only the exact integer 1 enables; missing, invalid or
+                                       any other value = disabled); 1 = force enabled;
+                                       any other non-zero value = force disabled.
+                                       中文：0 = 跟随 config.ini 的 [Scan] AutoProbeUnknown
+                                       （仅整数 1 开启，缺失、非法或其他值均关闭）；
+                                       1 = 强制开启；其他非零值 = 强制关闭。 */
     octans_ui_notify_fn ui_notify; /**< Optional UI push hook (NULL for headless CLI). */
 } octans_config_t;
 
