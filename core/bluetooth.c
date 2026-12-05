@@ -32,6 +32,12 @@ static const DEVPROPKEY OCTANS_DEVPKEY_BT_COD = {
     10
 };
 
+/* {78C34FC8-104A-4ACA-9EA4-524D52996E57}, pid = 90 (DEVPKEY_DeviceContainer_Category) */
+static const DEVPROPKEY OCTANS_DEVPKEY_CONTAINER_CATEGORY = {
+    {0x78C34FC8u, 0x104Au, 0x4ACAu, {0x9E, 0xA4, 0x52, 0x4D, 0x52, 0x99, 0x6E, 0x57}},
+    90
+};
+
 /* {e0cbf06c-cd8b-4647-bb8a-263b43f0f974} */
 static const GUID OCTANS_GUID_DEVCLASS_BLUETOOTH = {
     0xE0CBF06Cu, 0xCD8Bu, 0x4647u, {0xBB, 0x8A, 0x26, 0x3B, 0x43, 0xF0, 0xF9, 0x74}
@@ -469,6 +475,28 @@ int octans_bt_is_live_connected(int winrt_conn,
     return 1;
 }
 
+octans_device_kind_t octans_bt_kind_from_category(const wchar_t *cat_list, size_t wchar_len) {
+    if (!cat_list || wchar_len == 0u) return OCTANS_DEV_UNKNOWN;
+    size_t pos = 0u;
+    while (pos < wchar_len && cat_list[pos] != L'\0') {
+        const wchar_t *entry = cat_list + pos;
+        size_t len = 0u;
+        while (pos + len < wchar_len && entry[len] != L'\0') ++len;
+        if (contains_nocase(entry, L"Input.Mouse")) return OCTANS_DEV_MOUSE;
+        if (contains_nocase(entry, L"Input.Keyboard")) return OCTANS_DEV_KEYBOARD;
+        if (contains_nocase(entry, L"Input.Pen") || contains_nocase(entry, L"Input.Digitizer")) {
+            return OCTANS_DEV_STYLUS;
+        }
+        if (contains_nocase(entry, L"Gaming")) return OCTANS_DEV_GAMEPAD;
+        if (contains_nocase(entry, L"Audio.Speaker")) return OCTANS_DEV_SPEAKER;
+        if (contains_nocase(entry, L"Audio.Headphone") || contains_nocase(entry, L"Audio.Headset")) {
+            return OCTANS_DEV_HEADSET;
+        }
+        pos += len + 1u;
+    }
+    return OCTANS_DEV_UNKNOWN;
+}
+
 static int name_is_earbuds(const wchar_t *name) {
     static const wchar_t *const kBuds[] = {
         L"airpods", L"earbud", L"buds", L"tws", L"freebuds", L"enco", L"wf-1000", L"pods"
@@ -570,6 +598,7 @@ typedef struct bt_pnp_group {
     int is_handsfree;
     int has_audio_service;
     uint32_t class_of_device;
+    octans_device_kind_t pnp_kind;
 } bt_pnp_group_t;
 
 static bt_pnp_group_t *find_or_add_group(bt_pnp_group_t *groups,
@@ -713,6 +742,24 @@ size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count) {
                 }
             }
 
+            /* Query DEVPKEY_DeviceContainer_Category (e.g. Input.Mouse for BLE mice with cod=0) */
+            if (g->pnp_kind == OCTANS_DEV_UNKNOWN) {
+                DEVPROPTYPE cat_type = 0;
+                wchar_t cat_buf[128];
+                DWORD cat_need = 0;
+                if (SetupDiGetDevicePropertyW(
+                        hdev, &info, &OCTANS_DEVPKEY_CONTAINER_CATEGORY, &cat_type,
+                        (PBYTE)cat_buf, sizeof(cat_buf) - 2u * sizeof(wchar_t), &cat_need, 0) &&
+                    (cat_type == DEVPROP_TYPE_STRING_LIST || cat_type == DEVPROP_TYPE_STRING) &&
+                    cat_need >= sizeof(wchar_t)) {
+                    size_t wlen = cat_need / sizeof(wchar_t);
+                    if (wlen > 126u) wlen = 126u;
+                    cat_buf[wlen] = L'\0';
+                    cat_buf[wlen + 1u] = L'\0';
+                    g->pnp_kind = octans_bt_kind_from_category(cat_buf, wlen);
+                }
+            }
+
             if ((is_ble_root || is_classic_root) && !g->root_name[0]) {
                 wchar_t rname[64];
                 read_devnode_name(hdev, &info, rname);
@@ -804,6 +851,7 @@ size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count) {
         item.is_ble = g->is_ble;
         item.has_audio_service = g->has_audio_service;
         item.class_of_device = g->class_of_device;
+        item.pnp_kind = g->pnp_kind;
         item.battery_percent = (int8_t)(g->battery_val <= 100 ? g->battery_val : 100);
 
         out[count++] = item;

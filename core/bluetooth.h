@@ -23,10 +23,14 @@ typedef struct octans_bt_battery {
     int is_ble;               /**< 1 if BTHLE/BTHLEDEVICE node */
     int has_audio_service;    /**< 1 if A2DP/HFP/HSP audio profile UUID seen */
     uint32_t class_of_device; /**< Classic BT 24-bit Class of Device if known */
+    octans_device_kind_t pnp_kind; /**< Category from DEVPKEY_DeviceContainer_Category if known */
 } octans_bt_battery_t;
 
 /** Extract normalized 12-hex Bluetooth MAC address from a Windows PnP instance ID. */
 int octans_bt_extract_mac(const wchar_t *inst_id, char out_mac[16]);
+
+/** Infer peripheral kind from a NUL-separated DEVPKEY_DeviceContainer_Category string list. */
+octans_device_kind_t octans_bt_kind_from_category(const wchar_t *cat_list, size_t wchar_len);
 
 /**
  * Pure decision helper: whether a Bluetooth battery reading belongs to a live
