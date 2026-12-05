@@ -436,6 +436,10 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
                                       bts[i].class_of_device,
                                       bts[i].is_handsfree,
                                       bts[i].has_audio_service);
+        if ((r.kind == OCTANS_DEV_OTHER || r.kind == OCTANS_DEV_UNKNOWN) &&
+            bts[i].pnp_kind != OCTANS_DEV_UNKNOWN) {
+            r.kind = bts[i].pnp_kind;
+        }
         r.conn = OCTANS_CONN_BLUETOOTH;
         r.power_state = OCTANS_PWR_DISCHARGING;
         r.battery_percent = bts[i].battery_percent;
@@ -445,6 +449,30 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
 
         if (bts[i].mac[0]) {
             snprintf(r.stable_id, sizeof(r.stable_id), "bt:%s", bts[i].mac);
+            /* Correlate BLE/BT HID sibling by MAC to recover VID:PID and fallback kind */
+            if (strlen(bts[i].mac) == 12u) {
+                wchar_t wmac[16];
+                for (size_t m = 0; m < 12u; ++m) {
+                    wmac[m] = (wchar_t)(unsigned char)bts[i].mac[m];
+                }
+                wmac[12] = L'\0';
+                for (size_t h = 0; h < eng->iface_count; ++h) {
+                    const octans_hid_info_t *hi = &eng->ifaces[h];
+                    if (!hi->is_bluetooth || hi->vid == 0u) continue;
+                    int matched = 0;
+                    for (const wchar_t *p = hi->path; *p; ++p) {
+                        if (_wcsnicmp(p, wmac, 12) == 0) { matched = 1; break; }
+                    }
+                    if (!matched) continue;
+                    r.vid = hi->vid;
+                    r.pid = hi->pid;
+                    if (r.kind == OCTANS_DEV_OTHER || r.kind == OCTANS_DEV_UNKNOWN) {
+                        octans_device_kind_t hk = octans_infer_kind_from_group(hi, eng->ifaces, eng->iface_count);
+                        if (hk != OCTANS_DEV_UNKNOWN) r.kind = hk;
+                    }
+                    break;
+                }
+            }
         } else {
             char inst_utf8[96];
             octans_wide_to_utf8(bts[i].instance_id, inst_utf8, sizeof(inst_utf8));

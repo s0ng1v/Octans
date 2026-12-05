@@ -5205,6 +5205,53 @@ static void test_v1230_xiaomi_m002(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_xiaomi(nomark, sizeof(nomark), &r));
 }
 
+static void test_akko_v9_ultra(void) {
+    octans_proto_reading_t r;
+    /* Akko 灵动 V9 Ultra 8K receiver (38EE:000F MI_01 0xFF1C:0x0092) -> Weisheng 0x04/0x1A */
+    ASSERT_EQ_INT((int)VAR_INDEP_HECATE_MOUSE_04, first_matching_variant(0x38EEu, 0x000Fu, 0xFF1Cu, 0x0092u, 1));
+    /* Other Akko collections on the same VID keep their existing RongYuan wildcard */
+    ASSERT_EQ_INT((int)VAR_KB_RONGYUAN_F7, first_matching_variant(0x38EEu, 0x0010u, 0xFFFFu, 0x0002u, 2));
+    ASSERT_TRUE(first_matching_variant(0x38EEu, 0x000Fu, 0x0001u, 0x0002u, 0) != (int)VAR_INDEP_HECATE_MOUSE_04);
+
+    uint8_t req[64];
+    octans_proto_build_hecate_mouse04(req);
+    ASSERT_EQ_INT(0x04, req[0]);
+    ASSERT_EQ_INT(0x20, req[1]);
+    ASSERT_EQ_INT(0x00, req[2]);
+    ASSERT_EQ_INT(0x1A, req[3]);
+    ASSERT_EQ_INT(0x06, req[4]);
+
+    const uint8_t dis[16] = {0x04, 0x20, 0x00, 0x1A, 0x06, 0, 0, 0x00, 72, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hecate_mouse04(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(72, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    /* Driver status byte [7]: 0xFF = mouse offline, 0xFE = busy -> never a fake reading */
+    const uint8_t off[16] = {0x04, 0x20, 0x00, 0x1A, 0x06, 0, 0, 0xFF, 72, 0x00};
+    ASSERT_EQ_INT(0, octans_proto_parse_hecate_mouse04(off, sizeof(off), &r));
+    const uint8_t busy[16] = {0x04, 0x20, 0x00, 0x1A, 0x06, 0, 0, 0xFE, 72, 0x00};
+    ASSERT_EQ_INT(0, octans_proto_parse_hecate_mouse04(busy, sizeof(busy), &r));
+
+    /* Bluetooth mode (Akko BT5.1, BLE cod=0, DEVPKEY_DeviceContainer_Category = Input.Mouse) */
+    const wchar_t cat_mouse[] = L"Input.Mouse\0";
+    const wchar_t cat_kb[] = L"Input.Keyboard\0";
+    const wchar_t cat_pad[] = L"Gaming.GameController\0";
+    const wchar_t cat_hs[] = L"Audio.Headphones\0";
+    const wchar_t cat_spk[] = L"Audio.Speaker\0";
+    const wchar_t cat_pen[] = L"Input.Pen\0";
+    const wchar_t cat_multi[] = L"Other\0Input.Mouse\0";
+    const wchar_t cat_unk[] = L"Network\0";
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE,    octans_bt_kind_from_category(cat_mouse, sizeof(cat_mouse) / sizeof(wchar_t)));
+    ASSERT_EQ_INT(OCTANS_DEV_KEYBOARD, octans_bt_kind_from_category(cat_kb,    sizeof(cat_kb)    / sizeof(wchar_t)));
+    ASSERT_EQ_INT(OCTANS_DEV_GAMEPAD,  octans_bt_kind_from_category(cat_pad,   sizeof(cat_pad)   / sizeof(wchar_t)));
+    ASSERT_EQ_INT(OCTANS_DEV_HEADSET,  octans_bt_kind_from_category(cat_hs,    sizeof(cat_hs)    / sizeof(wchar_t)));
+    ASSERT_EQ_INT(OCTANS_DEV_SPEAKER,  octans_bt_kind_from_category(cat_spk,   sizeof(cat_spk)   / sizeof(wchar_t)));
+    ASSERT_EQ_INT(OCTANS_DEV_STYLUS,   octans_bt_kind_from_category(cat_pen,   sizeof(cat_pen)   / sizeof(wchar_t)));
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE,    octans_bt_kind_from_category(cat_multi, sizeof(cat_multi) / sizeof(wchar_t)));
+    ASSERT_EQ_INT(OCTANS_DEV_UNKNOWN,  octans_bt_kind_from_category(cat_unk,   sizeof(cat_unk)   / sizeof(wchar_t)));
+    ASSERT_EQ_INT(OCTANS_DEV_UNKNOWN,  octans_bt_kind_from_category(NULL, 0u));
+}
+
 static void test_v1232_fixes_and_adaptations(void) {
     octans_proto_reading_t r;
 
@@ -5777,6 +5824,7 @@ int main(void) {
     test_v1230_no_channel_and_leobog_live();
     test_v1230_xiaomi_m002();
     test_v1232_fixes_and_adaptations();
+    test_akko_v9_ultra();
     test_rongyuan_legacy_receiver();
     test_vgn_f1_v2_se_poll_and_merge();
     test_vgn_f1_v2_se_duplicate_display_labels();

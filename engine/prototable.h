@@ -2093,6 +2093,12 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("HECATE", "HECATE G5M Pro", 0x35BB, 0xD00B, 0xFF1C, 0x0092, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_HECATE_MOUSE_04,
      TX_OUTPUT_INTR, 0x04, 64, 0x04, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* Akko 灵动 V9 Ultra "Akko 8K Receiver" (Yinchen 38EE:000F, MI_01 0xFF1C:0x0092, 64B Report 0x04).
+     * AkkoHub WsExe (Weisheng) driver: [04, sumLE16(3..63), 1A, 06 ...]; resp[7]=0xFF offline / 0xFE busy,
+     * resp[8]=battery %, resp[9]=0/1/2 discharging/charging/full. Exact PID before the 38EE RongYuan wildcard. */
+    OCTANS_PROTO("Akko", "Akko V9 Ultra", 0x38EE, 0x000F, 0xFF1C, 0x0092, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_HECATE_MOUSE_04,
+     TX_OUTPUT_INTR, 0x04, 64, 0x04, CURVE_NONE, PROTO_F_DRAIN_FIRST),
     OCTANS_PROTO("EDIFIER", "EDIFIER Halo Space", 0x2D99, 0xE049, 0xFF14, 0x0001, -1,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_EDIFIER_EC,
      TX_OUTPUT_INTR, 0x2E, 64, 0x2F, CURVE_NONE, PROTO_F_DRAIN_FIRST),
