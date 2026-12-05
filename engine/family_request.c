@@ -2179,6 +2179,88 @@ int octans_proto_parse_darmoshark_v2(const uint8_t *buf, size_t len, octans_prot
     return 1;
 }
 
+
+/* ── HP Engineer 1 / E1LV (276D:3507, UP=0xFFB5:0x0001, Report 0xB5, 8-byte) ──
+ * Evidence: live 2.4G capture on the real mouse (octans-cli probe --dump --raw) plus
+ * direct HID round-trips. The receiver exposes a 256-byte register window:
+ *   request  [B5][05][addr][len][0][0][0][0]   (len = 0 reads the whole 96-byte block)
+ *   reply    [B5][05][addr][04][d0][d1][d2][d3]  with addr stepping by 4
+ * Block bytes 0x20..0x23 = power struct { battery 0..100, 0x18, charge flag, 0 }.
+ * The charge flag at 0x22 was verified live: it flips 00 -> 01 the moment the USB-C
+ * cable is attached and back to 00 on unplug (two full plug/unplug cycles captured).
+ * The battery byte at 0x20 sits in the same struct and tracks the Windows BLE GATT
+ * reading (25% coarse step while 0x20 read 40); it is the only 0..100 field nearby.
+ * Command 0x01 replies [B5][01][01][38][XX][0][0][0]: XX = 0x00 linked, 0x1F radio off
+ * (observed while the mouse was powered off or charging on a charger).            */
+
+void octans_proto_build_hp_e1lv(uint8_t addr, uint8_t len, uint8_t out8[8]) {
+    if (!out8) return;
+    memset(out8, 0, 8u);
+    out8[0] = 0xB5u;
+    out8[1] = 0x05u;
+    out8[2] = addr;
+    out8[3] = len;
+}
+
+void octans_proto_build_hp_e1lv_link(uint8_t out8[8]) {
+    if (!out8) return;
+    memset(out8, 0, 8u);
+    out8[0] = 0xB5u;
+    out8[1] = 0x01u;
+}
+
+int octans_proto_parse_hp_e1lv_link(const uint8_t *buf, size_t len, int *out_offline) {
+    /* [B5][01][01][38][XX][0][0][0] — strict echo so unrelated telemetry never matches. */
+    if (!buf || len < 5u) return 0;
+    if (buf[0] != 0xB5u || buf[1] != 0x01u || buf[2] != 0x01u || buf[3] != 0x38u) return 0;
+    if (out_offline) *out_offline = (buf[4] != 0x00u) ? 1 : 0;
+    return 1;
+}
+
+int octans_proto_assemble_hp_e1lv(const uint8_t *frames,
+                                  size_t frames_len,
+                                  uint8_t block[OCTANS_HP_E1LV_BLOCK_LEN]) {
+    if (!frames || !block) return 0;
+    memset(block, 0, OCTANS_HP_E1LV_BLOCK_LEN);
+    int got = 0;
+    for (size_t off = 0; off + 8u <= frames_len; off += 8u) {
+        const uint8_t *f = frames + off;
+        size_t addr, chunk;
+        if (f[0] != 0xB5u || f[1] != 0x05u) continue;
+        addr = (size_t)f[2];
+        chunk = (size_t)f[3];
+        if (chunk == 0u || chunk > 4u) continue;
+        if (addr + chunk > OCTANS_HP_E1LV_BLOCK_LEN) continue;
+        memcpy(block + addr, f + 4, chunk);
+        got += (int)chunk;
+    }
+    return got;
+}
+
+int octans_proto_parse_hp_e1lv(const uint8_t *block,
+                               size_t len,
+                               int link_offline,
+                               octans_proto_reading_t *out) {
+    if (!block || !out || len < 0x24u) return 0;
+    uint8_t pct = block[0x20];
+    uint8_t charging = block[0x22];
+    if (pct > 100u) return 0;
+
+    out->battery_percent = (pct > 0u) ? (int8_t)pct : (int8_t)-1;
+    out->link_online = link_offline ? 0 : 1;
+    if (charging) {
+        out->power_state = (pct >= 100u) ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING;
+        out->link_online = 1;
+    } else if (link_offline) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+    } else {
+        out->power_state = OCTANS_PWR_DISCHARGING;
+    }
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || len < 9u || !out) return 0;
     size_t base = 0;
@@ -4732,6 +4814,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
     if (e->variant == VAR_INDEP_DARMOSHARK_V2 &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
+    if (e->variant == VAR_INDEP_HP_E1LV &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len != 8u ||
+         info->output_len != 8u || info->feature_len != 0u)) return 0;
     if (e->variant == VAR_INDEP_XIBERIA_K03S &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u ||
          _wcsicmp(info->product, L"XIBERIA K03S") != 0)) return 0;
@@ -6859,6 +6944,41 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
                 ok = hid_query_out_parse(&dev, req, 64u, 2, 150u, 22,
                                          octans_proto_parse_darmoshark_v2, out);
+            }
+        } else if (e->variant == VAR_INDEP_HP_E1LV && dev.can_read &&
+                   dev.input_len == 8u && dev.output_len == 8u) {
+            uint8_t hp_frames[8u * 32u];
+            uint8_t hp_block[OCTANS_HP_E1LV_BLOCK_LEN];
+            size_t hp_fn = 0;
+            int hp_offline = 0;
+
+            /* Link probe first: 0x1F means the receiver lost the mouse radio. */
+            octans_proto_build_hp_e1lv_link(req);
+            if (hid_write_intr_or_out(&dev, req, 8u) == 0) {
+                for (int a = 0; a < 3; ++a) {
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 80u);
+                    if (n > 0 && octans_proto_parse_hp_e1lv_link(resp, (size_t)n, &hp_offline)) break;
+                }
+            }
+            for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+                octans_proto_build_hp_e1lv(0x00u, (uint8_t)OCTANS_HP_E1LV_BLOCK_LEN, req);
+                octans_hid_drain(&dev, 24);
+                if (hid_write_intr_or_out(&dev, req, 8u) != 0) break;
+                hp_fn = 0;
+                for (int a = 0; a < 32; ++a) {
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 60u);
+                    if (n < 8) continue;
+                    if (hp_fn + 8u <= sizeof(hp_frames)) {
+                        memcpy(hp_frames + hp_fn, resp, 8u);
+                        hp_fn += 8u;
+                    }
+                }
+                if (octans_proto_assemble_hp_e1lv(hp_frames, hp_fn, hp_block) >= 0x24 &&
+                    octans_proto_parse_hp_e1lv(hp_block, sizeof(hp_block), hp_offline, out)) {
+                    ok = 1;
+                } else {
+                    Sleep(40);
+                }
             }
         } else if ((e->variant == VAR_INDEP_HECATE_HEADSET || e->variant == VAR_INDEP_HECATE_TWS) &&
                    dev.output_len >= 64u && dev.input_len >= 64u && dev.can_read) {

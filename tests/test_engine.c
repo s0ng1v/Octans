@@ -5724,7 +5724,126 @@ static void test_aula_kunlun_x5_ultra(void) {
     ASSERT_TRUE(!octans_proto_parse_aula_x5_ultra(battery, sizeof(battery), 0x81u, &r));
 }
 
+
+/* HP Engineer 1 / E1LV (276D:3507) 2.4G receiver.
+ * Frames below are the exact bytes captured from the real mouse (vendor collection
+ * 0xFFB5:0x0001, Report 0xB5, 8-byte reports) while it reported 40% and was discharging. */
+static void test_hp_e1lv_24g(void) {
+    octans_hid_info_t info;
+    octans_proto_reading_t r;
+    uint8_t req[8];
+    uint8_t frames[24 * 8];
+    uint8_t block[OCTANS_HP_E1LV_BLOCK_LEN];
+
+    /* 1. Interface routing: only the 8-byte 0xFFB5:0x0001 vendor collection of 276D:3507. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x276Du; info.pid = 0x3507u;
+    info.usage_page = 0xFFB5u; info.usage = 0x0001u;
+    info.interface_num = -1;
+    info.input_len = 8u; info.output_len = 8u; info.feature_len = 0u;
+    ASSERT_EQ_INT(VAR_INDEP_HP_E1LV, first_matching_variant_info(&info));
+    info.output_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.output_len = 8u; info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.is_bluetooth = 0; info.usage = 0x0002u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.usage = 0x0001u; info.is_system_exclusive = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    /* 2. Request frames: [B5][05][addr][len][0][0][0][0] and the 0x01 link probe. */
+    octans_proto_build_hp_e1lv(0x00u, 0x60u, req);
+    ASSERT_EQ_INT(0xB5, req[0]); ASSERT_EQ_INT(0x05, req[1]);
+    ASSERT_EQ_INT(0x00, req[2]); ASSERT_EQ_INT(0x60, req[3]);
+    ASSERT_EQ_INT(0, req[4]); ASSERT_EQ_INT(0, req[7]);
+    octans_proto_build_hp_e1lv(0x20u, 0x04u, req);
+    ASSERT_EQ_INT(0x20, req[2]); ASSERT_EQ_INT(0x04, req[3]);
+    octans_proto_build_hp_e1lv_link(req);
+    ASSERT_EQ_INT(0xB5, req[0]); ASSERT_EQ_INT(0x01, req[1]);
+    ASSERT_EQ_INT(0, req[2]); ASSERT_EQ_INT(0, req[7]);
+
+    /* 3. Link echo [B5][01][01][38][XX]: 0x00 linked, 0x1F radio off. */
+    static const uint8_t linked[8] = {0xB5, 0x01, 0x01, 0x38, 0x00, 0x00, 0x00, 0x00};
+    static const uint8_t lost[8]   = {0xB5, 0x01, 0x01, 0x38, 0x1F, 0x00, 0x00, 0x00};
+    int offline = -1;
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv_link(linked, sizeof(linked), &offline));
+    ASSERT_EQ_INT(0, offline);
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv_link(lost, sizeof(lost), &offline));
+    ASSERT_EQ_INT(1, offline);
+    ASSERT_EQ_INT(0, octans_proto_parse_hp_e1lv_link(linked, 4u, &offline));
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv_link(lost, sizeof(lost), NULL));
+
+    /* 4. Reassemble the 96-byte register block from the real 8-byte replies. */
+    static const uint8_t real_block[OCTANS_HP_E1LV_BLOCK_LEN] = {
+        0x00, 0x00, 0x08, 0x02, 0x01, 0x01, 0x02, 0x04, 0x96, 0xB5, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x04, 0x00, 0x08, 0x00, 0x06, 0x00, 0x01, 0x00, 0x00, 0xFF, 0x0B, 0xAC, 0x00, 0xD8, 0x00,
+        0x28, 0x18, 0x00, 0x00, 0x00, 0x20, 0x02, 0x81, 0xC1, 0x02, 0x07, 0x20, 0x20, 0x08, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08,
+        0x00, 0x70, 0x5B, 0x3A, 0xD2, 0xAC, 0x77, 0x62, 0x65, 0xC3, 0xFF, 0x40, 0x00, 0x00, 0x00, 0x02,
+        0x00, 0x00, 0x08, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFA, 0x0D, 0x00, 0x00, 0x00, 0x00
+    };
+    memset(frames, 0, sizeof(frames));
+    for (int i = 0; i < 24; ++i) {
+        frames[i * 8 + 0] = 0xB5u;
+        frames[i * 8 + 1] = 0x05u;
+        frames[i * 8 + 2] = (uint8_t)(i * 4);
+        frames[i * 8 + 3] = 0x04u;
+        memcpy(frames + i * 8 + 4, real_block + i * 4, 4u);
+    }
+    ASSERT_EQ_INT(96, octans_proto_assemble_hp_e1lv(frames, sizeof(frames), block));
+    ASSERT_EQ_INT(0, memcmp(block, real_block, sizeof(real_block)));
+
+    /* Unrelated command echoes and out-of-range addresses are dropped. */
+    memcpy(frames, real_block, 8u);
+    frames[1] = 0x04u;
+    ASSERT_EQ_INT(0, octans_proto_assemble_hp_e1lv(frames, 8u, block));
+    memset(frames, 0, 8u);
+    frames[0] = 0xB5u; frames[1] = 0x05u; frames[2] = 0x60u; frames[3] = 0x04u;
+    ASSERT_EQ_INT(0, octans_proto_assemble_hp_e1lv(frames, 8u, block));
+
+    /* 5. Battery / power-state decoding from the real block. */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv(real_block, sizeof(real_block), 0, &r));
+    ASSERT_EQ_INT(40, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.link_online);
+    ASSERT_EQ_INT(0, r.asleep);
+
+    uint8_t chg[OCTANS_HP_E1LV_BLOCK_LEN];
+    memcpy(chg, real_block, sizeof(chg));
+    chg[0x22] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv(chg, sizeof(chg), 0, &r));
+    ASSERT_EQ_INT(40, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    chg[0x20] = 100u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv(chg, sizeof(chg), 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Radio off (mouse powered down or charging on a charger): cached % + Sleeping. */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv(real_block, sizeof(real_block), 1, &r));
+    ASSERT_EQ_INT(40, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(0, r.link_online);
+    ASSERT_EQ_INT(1, r.asleep);
+
+    /* Invalid / truncated payloads never claim a reading. */
+    memcpy(chg, real_block, sizeof(chg));
+    chg[0x20] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_hp_e1lv(chg, sizeof(chg), 0, &r));
+    ASSERT_EQ_INT(0, r.valid);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_hp_e1lv(real_block, 0x23u, 0, &r));
+    ASSERT_EQ_INT(0, r.valid);
+}
+
 int main(void) {
+    test_hp_e1lv_24g();
     test_sony_h9();
     test_atk_phantom_8k();
     test_aula_kunlun_x5_ultra();

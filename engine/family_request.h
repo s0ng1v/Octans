@@ -156,6 +156,14 @@ int octans_proto_parse_darmoshark_telink(const uint8_t *buf, size_t len, octans_
  * of the JS payload (Win32 buffer index 20) — bit7 = charging, bits6:0 = %. */
 void octans_proto_build_darmoshark_v2(uint8_t opcode, uint8_t out64[64]);
 int octans_proto_parse_darmoshark_v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* HP Engineer 1 / E1LV (2.4G receiver 276D:3507, Report 0xB5, 8-byte vendor frames). */
+#define OCTANS_HP_E1LV_BLOCK_LEN 96u
+void octans_proto_build_hp_e1lv(uint8_t addr, uint8_t len, uint8_t out8[8]);
+void octans_proto_build_hp_e1lv_link(uint8_t out8[8]);
+int octans_proto_parse_hp_e1lv_link(const uint8_t *buf, size_t len, int *out_offline);
+int octans_proto_assemble_hp_e1lv(const uint8_t *frames, size_t frames_len, uint8_t block[OCTANS_HP_E1LV_BLOCK_LEN]);
+int octans_proto_parse_hp_e1lv(const uint8_t *block, size_t len, int link_offline, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_dareu_tg(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_iqunix_texthex(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

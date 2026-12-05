@@ -217,7 +217,8 @@ typedef enum octans_proto_variant {
     VAR_INDEP_IKF_V11_PRO_2,
     VAR_INDEP_XIBERIA_K03S,
     VAR_ATK_PHANTOM_8K,
-    VAR_INDEP_AULA_X5_ULTRA
+    VAR_INDEP_AULA_X5_ULTRA,
+    VAR_INDEP_HP_E1LV
 } octans_proto_variant_t;
 
 enum {
@@ -2324,6 +2325,15 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Nordic", "Nordic nRF Generic Receiver", 0x1915, 0xFFFF, 0xFFA0, 0x0000, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_NORDIC_GEN,
      TX_FEATURE, 0x05, 32, 0x05, CURVE_NONE, PROTO_F_RETRY2),
+    /* HP Engineer 1 / E1LV dual-mode mouse, 2.4G receiver (OM6209/HS6209 platform).
+     * Live HID probe: VID/PID 276D:3507, Product "HP Engineer 1 Mouse", Manufacturer "HS6209",
+     * vendor collection UsagePage 0xFFB5 / Usage 0x0001, Report ID 0xB5, 8-byte IN + 8-byte OUT.
+     * The receiver answers a 256-byte register window read ([B5 05 addr len ...]) with 8-byte
+     * frames [B5 05 addr 04 d0..d3]; block 0x20..0x23 carries battery %/charge flag and
+     * command 0x01/0x04 reports link loss (byte [4] = 0x1F when the mouse radio is off). */
+    OCTANS_PROTO("HP", "HP Engineer 1 (E1LV)", 0x276D, 0x3507, 0xFFB5, 0x0001, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_HP_E1LV,
+     TX_OUTPUT_INTR, 0xB5, 8, 0x00, CURVE_NONE, PROTO_F_DRAIN_FIRST),
 };
 
 const size_t g_protocols_count = sizeof(g_protocols) / sizeof(g_protocols[0]);
