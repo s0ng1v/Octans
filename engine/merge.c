@@ -417,6 +417,13 @@ static int reading_priority(const octans_proto_reading_t *r) {
     return p;
 }
 
+static octans_conn_kind_t vgn_f1_v2_se_conn(const octans_proto_reading_t *r) {
+    if (r->vid != 0x391Du || r->conn == OCTANS_CONN_BLUETOOTH) return OCTANS_CONN_UNKNOWN;
+    if (r->pid == 0x1A16u) return OCTANS_CONN_DONGLE_24G;
+    if (r->pid == 0x1019u) return OCTANS_CONN_WIRED;
+    return OCTANS_CONN_UNKNOWN;
+}
+
 void octans_merge_apply(octans_merge_state_t *m,
                         const octans_proto_reading_t *readings,
                         size_t count,
@@ -430,12 +437,37 @@ void octans_merge_apply(octans_merge_state_t *m,
     memset(best_prio_this_tick, 0, sizeof(best_prio_this_tick));
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) live_wireless_conn[i] = OCTANS_CONN_UNKNOWN;
 
+    const octans_proto_reading_t *vgn_battery = NULL;
+    int vgn_radio_online = 0;
     for (size_t i = 0; i < count; ++i) {
         const octans_proto_reading_t *r = &readings[i];
-        if (!r->valid && !r->asleep && !r->offline) continue;
+        octans_conn_kind_t conn = vgn_f1_v2_se_conn(r);
+        if (conn == OCTANS_CONN_UNKNOWN || r->asleep || r->offline || (!r->valid && !r->link_online)) continue;
+        if (conn == OCTANS_CONN_DONGLE_24G) vgn_radio_online = 1;
+        if (r->battery_percent >= 0 && (!vgn_battery || reading_priority(r) > reading_priority(vgn_battery))) {
+            vgn_battery = r;
+        }
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        const octans_proto_reading_t *r = &readings[i];
+        if (!r->valid && !r->asleep && !r->offline && !r->link_online) continue;
 
         char key[64];
-        compute_merge_key(r, key, sizeof(key));
+        octans_proto_reading_t canonical;
+        octans_conn_kind_t vgn_conn = vgn_f1_v2_se_conn(r);
+        if (vgn_conn != OCTANS_CONN_UNKNOWN) {
+            canonical = *r;
+            canonical.conn = vgn_conn;
+            canonical.kind = OCTANS_DEV_MOUSE;
+            wcscpy(canonical.brand, L"VGN");
+            wcscpy(canonical.name, L"VGN \u873B\u8713 F1 V2 SE");
+            r = &canonical;
+            /* Keep the key used by existing aliases and tray pins. */
+            strcpy(key, "dev:391d:vgndragonflyf1v2se");
+        } else {
+            compute_merge_key(r, key, sizeof(key));
+        }
 
         int idx = find_matching_slot(m, r, key);
         if (idx < 0) {
@@ -461,7 +493,9 @@ void octans_merge_apply(octans_merge_state_t *m,
         octans_device_slot_t *s = &m->slots[idx];
         s->last_seen_ms = now_ms;
 
-        if (r->valid && (r->conn == OCTANS_CONN_DONGLE_24G || r->conn == OCTANS_CONN_NEARLINK)) {
+        if (vgn_conn != OCTANS_CONN_UNKNOWN && vgn_radio_online) {
+            live_wireless_conn[idx] = OCTANS_CONN_DONGLE_24G;
+        } else if (r->valid && (r->conn == OCTANS_CONN_DONGLE_24G || r->conn == OCTANS_CONN_NEARLINK)) {
             live_wireless_conn[idx] = r->conn;
         }
 
@@ -486,11 +520,18 @@ void octans_merge_apply(octans_merge_state_t *m,
             }
             if (r->conn != OCTANS_CONN_UNKNOWN) s->view.conn = r->conn;
             s->view.power_state = r->power_state;
-            s->view.battery_percent = r->battery_percent;
-            s->view.voltage_mv = r->voltage_mv;
-            s->view.signal_percent = r->signal_percent;
-            s->view.is_estimated = r->is_estimated;
-            s->view.is_low_battery = (r->battery_percent >= 0 && r->battery_percent <= 10) ? 1u : 0u;
+            const octans_proto_reading_t *battery = r;
+            if (vgn_conn != OCTANS_CONN_UNKNOWN && r->power_state == OCTANS_PWR_CHARGING &&
+                r->battery_percent < 0) {
+                battery = vgn_battery;
+            }
+            if (battery) {
+                s->view.battery_percent = battery->battery_percent;
+                s->view.voltage_mv = battery->voltage_mv;
+                s->view.signal_percent = battery->signal_percent;
+                s->view.is_estimated = battery->is_estimated;
+                s->view.is_low_battery = (battery->battery_percent >= 0 && battery->battery_percent <= 10) ? 1u : 0u;
+            }
             s->view.updated_ms = now_ms;
 
             if (r->name[0] &&
@@ -509,6 +550,26 @@ void octans_merge_apply(octans_merge_state_t *m,
             if (r->brand[0]) {
                 wcsncpy(s->view.brand, r->brand, 31);
                 s->view.brand[31] = L'\0';
+            }
+        } else if (r->link_online && vgn_conn == OCTANS_CONN_DONGLE_24G &&
+                   !updated_this_tick[idx]) {
+            updated_this_tick[idx] = 1;
+            best_prio_this_tick[idx] = prio;
+            s->view.conn = OCTANS_CONN_DONGLE_24G;
+            s->view.pid = r->pid;
+            s->view.power_state = OCTANS_PWR_UNKNOWN;
+            if (r->battery_percent >= 0) {
+                s->view.battery_percent = r->battery_percent;
+                s->view.is_low_battery = r->battery_percent <= 10;
+                s->view.is_estimated = 0;
+                s->view.voltage_mv = 0;
+                s->last_valid_ms = now_ms;
+                s->view.updated_ms = now_ms;
+            } else if ((now_ms - s->last_valid_ms) > OCTANS_ASLEEP_KEEP_MS) {
+                s->view.battery_percent = -1;
+                s->view.is_low_battery = 0;
+                s->view.is_estimated = 0;
+                s->view.voltage_mv = 0;
             }
         } else if (r->asleep || r->offline) {
             if (!updated_this_tick[idx]) {

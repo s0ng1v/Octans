@@ -195,8 +195,7 @@ static int hid_write_overlapped(octans_hid_dev_t *dev, const uint8_t *buf, size_
         return -1;
     }
     CancelIoEx(dev->h_out, &ov);
-    if (WaitForSingleObject(dev->h_out_event, 200u) == WAIT_OBJECT_0 &&
-        GetOverlappedResult(dev->h_out, &ov, &written, FALSE) && written > 0) {
+    if (GetOverlappedResult(dev->h_out, &ov, &written, TRUE) && written == len) {
         return 0;
     }
     dev->last_error = ERROR_TIMEOUT;
@@ -228,6 +227,11 @@ int octans_hid_write_output(octans_hid_dev_t *dev, const uint8_t *buf, size_t le
 
 int octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *buf, size_t len) {
     return hid_write_output_impl(dev, buf, len, 1);
+}
+
+int octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *buf, size_t len) {
+    if (!dev || !dev->can_write) return -1;
+    return hid_write_overlapped(dev, buf, len, 250u);
 }
 
 int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint32_t timeout_ms) {
@@ -263,10 +267,9 @@ int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint3
         return -1;
     }
 
-    /* Cancel pending I/O and wait boundedly for kernel IRP completion. */
+    /* The driver may still be using the stack OVERLAPPED and caller's buffer. */
     CancelIoEx(dev->h_read, &ov);
-    if (WaitForSingleObject(dev->h_event, 200u) == WAIT_OBJECT_0 &&
-        GetOverlappedResult(dev->h_read, &ov, &bytes_read, FALSE) && bytes_read > 0) {
+    if (GetOverlappedResult(dev->h_read, &ov, &bytes_read, TRUE) && bytes_read > 0) {
         return (int)bytes_read;
     }
     return 0;

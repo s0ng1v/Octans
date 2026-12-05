@@ -12,6 +12,7 @@
 #include "../core/xinput.h"
 #include "family_request.h"
 #include "hidpp.h"
+#include "sony_h9.h"
 #include "merge.h"
 #include "prototable.h"
 #include "user_rules.h"
@@ -34,6 +35,7 @@ struct octans_engine {
     octans_config_t cfg;
     octans_hotplug_snapshot_t hotplug;
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
+    uint8_t skip_b87_receiver_query[OCTANS_MAX_HID_IFACES];
     size_t iface_count;
     octans_merge_state_t merge;
     int quit_requested;
@@ -223,16 +225,22 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
 
     /* Serialize HID/BT hardware polling across Octans.exe and octans-cli.exe to prevent report contention. */
-    int locked = 0;
     if (eng->poll_mutex) {
         DWORD wr = WaitForSingleObject(eng->poll_mutex, 5000u);
-        locked = (wr == WAIT_OBJECT_0 || wr == WAIT_ABANDONED);
+        if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
+            if (eng->cfg.debug_log) fprintf(stderr, "[octans] could not acquire HID poll mutex\n");
+            return (wr == WAIT_TIMEOUT) ? OCTANS_ERR_TIMEOUT : OCTANS_ERR_IO;
+        }
     }
 
     int hp_changed = octans_hotplug_changed(&eng->hotplug);
     if (force_rescan || hp_changed) {
         eng->iface_count = octans_hid_enumerate(eng->ifaces, OCTANS_MAX_HID_IFACES);
         octans_broad_cache_clear(&eng->broad_cache);
+        for (size_t i = 0; i < eng->iface_count; ++i) {
+            eng->skip_b87_receiver_query[i] = (uint8_t)octans_proto_is_b87_receiver(
+                &eng->ifaces[i], eng->ifaces, eng->iface_count);
+        }
         if (eng->cfg.debug_log) {
             fprintf(stderr, "[octans] enumerated %zu HID interface(s)\n", eng->iface_count);
         }
@@ -249,6 +257,9 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
         const octans_hid_info_t *info = &eng->ifaces[i];
         if (info->vid == 0u || group_hit[i]) continue;
         for (size_t u = 0; u < eng->user_rule_count && rcount < 64; ++u) {
+            if (eng->user_rules[u].is_auto && !info->is_bluetooth &&
+                (eng->skip_b87_receiver_query[i] ||
+                 octans_proto_skip_generic(info->vid, info->pid))) continue;
             if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
             octans_proto_reading_t r;
             if (octans_user_rule_query_iface(&eng->user_rules[u], info,
@@ -267,6 +278,23 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
             }
         }
     }
+
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        if (eng->skip_b87_receiver_query[i]) group_hit[i] = 1;
+    }
+
+    /* First-generation INZONE receivers expose multiple HID collections and
+       one serial battery interface. Query once, unless a user rule matched. */
+    int h9_present = 0, h9_claimed = 0;
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        const octans_hid_info_t *info = &eng->ifaces[i];
+        if (info->is_bluetooth || info->vid != 0x054cu || info->pid != 0x0e53u) continue;
+        h9_present = 1;
+        h9_claimed |= group_hit[i];
+        group_hit[i] = 1;
+    }
+    if (h9_present && !h9_claimed && rcount < 64 && octans_h9_poll(&readings[rcount]))
+        ++rcount;
 
     /* Family 2: Logitech HID++ */
     rcount += octans_hidpp_poll_all(eng->ifaces, eng->iface_count, readings + rcount, 64u - rcount);
@@ -487,7 +515,7 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
 
     octans_merge_apply(&eng->merge, readings, rcount, GetTickCount64());
 
-    if (locked) {
+    if (eng->poll_mutex) {
         ReleaseMutex(eng->poll_mutex);
     }
 
@@ -764,7 +792,7 @@ static void print_hex_line(FILE *out, const uint8_t *data, size_t len) {
 
 int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
     if (!out) out = stdout;
-    octans_probe_opts_t def = {1, 0, 1};
+    const octans_probe_opts_t def = {1, 0, 1, 0};
     const octans_probe_opts_t *o = opts ? opts : &def;
 
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
@@ -837,12 +865,17 @@ int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
         size_t bt_n = octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
         fprintf(out, "\nOctans Bluetooth Probe: %zu device(s) with DEVPKEY_Bluetooth_Battery\n", bt_n);
         for (size_t i = 0; i < bt_n; ++i) {
-            char name_u8[192], id_u8[256];
+            char name_u8[192];
             octans_wide_to_utf8(bts[i].name, name_u8, sizeof(name_u8));
-            octans_wide_to_utf8(bts[i].instance_id, id_u8, sizeof(id_u8));
-            fprintf(out, "  [BT %zu] name=\"%s\" batt=%d%% ble=%d hf=%d cod=0x%06X id=%s\n",
+            fprintf(out, "  [BT %zu] name=\"%s\" batt=%d%% ble=%d hf=%d cod=0x%06X",
                     i, name_u8, (int)bts[i].battery_percent, bts[i].is_ble,
-                    bts[i].is_handsfree, (unsigned)bts[i].class_of_device, id_u8);
+                    bts[i].is_handsfree, (unsigned)bts[i].class_of_device);
+            if (!o->redact_instance_ids) {
+                char id_u8[256];
+                octans_wide_to_utf8(bts[i].instance_id, id_u8, sizeof(id_u8));
+                fprintf(out, " id=%s", id_u8);
+            }
+            fputc('\n', out);
         }
     }
 
@@ -850,6 +883,6 @@ int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
 }
 
 int octans_probe_dump(int raw_feature_dump, FILE *out) {
-    octans_probe_opts_t opts = {1, raw_feature_dump, 1};
+    octans_probe_opts_t opts = {1, raw_feature_dump, 1, 0};
     return octans_probe_run(&opts, out);
 }

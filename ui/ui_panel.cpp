@@ -1408,9 +1408,9 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             } else if (st.device_count == 0) {
                 wcscpy(idle_hint, L"\u652f\u6301 2.4G \u63a5\u6536\u5668 \u00b7 \u84dd\u7259\u5916\u8bbe \u00b7 \u6807\u51c6 HID \u8bbe\u5907");
             } else if (active_pins > 0) {
-                _snwprintf(idle_hint, 95, L"\u5df2\u56fa\u5b9a %u \u53f0\u5230\u4efb\u52a1\u680f \u00b7 \u60ac\u505c\u5361\u7247\u67e5\u770b\u8be6\u60c5", static_cast<unsigned>(active_pins));
+                _snwprintf(idle_hint, 95, L"\u5df2\u56fa\u5b9a %u \u53f0\u5230\u4efb\u52a1\u680f", static_cast<unsigned>(active_pins));
             } else {
-                wcscpy(idle_hint, L"\u70b9\u51fb\u8bbe\u5907\u56fa\u5b9a\u5230\u4efb\u52a1\u680f \u00b7 \u60ac\u505c\u5361\u7247\u67e5\u770b\u8be6\u60c5");
+                wcscpy(idle_hint, L"\u70b9\u51fb\u8bbe\u5907\u56fa\u5b9a\u5230\u4efb\u52a1\u680f");
             }
             set_col(pal.text_muted, 1.0f - ClampF(g_panel.tooltip_t, 0.0f, 1.0f));
             ctx->DrawText(idle_hint, static_cast<UINT32>(wcslen(idle_hint)), g_panel.fmt_tooltip.Get(), ftr, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);

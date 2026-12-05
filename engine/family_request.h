@@ -34,6 +34,9 @@ int octans_proto_parse_compx_link(const uint8_t *buf, size_t len, int *out_onlin
 
 void octans_proto_build_atk_54l15(uint8_t out64[64]);
 int octans_proto_parse_atk_54l15(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_atk_phantom(uint8_t cmd, uint8_t out64[64]);
+int octans_proto_parse_atk_phantom_battery(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_atk_phantom_charging(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_atk_52840(uint8_t out17[17]);
 int octans_proto_parse_atk_52840(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_atk_mouseinfo(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -121,6 +124,7 @@ void octans_proto_build_mchose_g7max(uint8_t report_id, uint8_t out64[64]);
 int octans_proto_parse_mchose_g7max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
+int octans_proto_is_b87_psd(const uint8_t *buf, size_t len);
 void octans_proto_build_leobog_20b(uint8_t out20[20]);
 int octans_proto_parse_leobog_20b(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_leobog_bytech(uint8_t report_id, uint8_t out64[64]);
@@ -145,6 +149,13 @@ void octans_proto_build_darmoshark_nordic(int wireless, uint8_t out64[64]);
 int octans_proto_parse_darmoshark_nordic(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_darmoshark_telink(uint8_t opcode, uint8_t out21[21]);
 int octans_proto_parse_darmoshark_telink(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* Darmoshark M3 V2 8K dongle (0BDA:FFE0, MI=4 UP=FFC1, rid 0xB5 / reply 0xB6).
+ * Base-command frame: [0xB5, op, payload...] over a 64B output report.
+ * Battery comes from op=5 (CMD_BASE_GET_MOUSE_INFO): reply byte at index 19
+ * of the JS payload (Win32 buffer index 20) — bit7 = charging, bits6:0 = %. */
+void octans_proto_build_darmoshark_v2(uint8_t opcode, uint8_t out64[64]);
+int octans_proto_parse_darmoshark_v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_dareu_tg(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_iqunix_texthex(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -152,8 +163,12 @@ int octans_proto_parse_iqunix_texthex(const uint8_t *buf, size_t len, octans_pro
 int octans_proto_parse_wob_rainy75v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_wob_zen65(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_rongyuan_f7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_rongyuan_fb(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_aula_f87v2d_info(unsigned block, uint8_t out33[33]);
+int octans_proto_parse_aula_x5_ultra(const uint8_t *buf, size_t len, uint8_t cmd,
+                                    octans_proto_reading_t *out);
 int octans_proto_parse_aula_sc900(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t *info,
                                  octans_hid_dev_t *dev, octans_proto_reading_t *latest);
@@ -164,6 +179,7 @@ int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_r
 int octans_proto_parse_bloody_8k(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_lenovo_voip(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_lenovo_m6x(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_lenovo_m6x_pro(uint8_t out33[33]);
 void octans_proto_build_sony_inzone(uint8_t seq, uint8_t out64[64]);
 int octans_proto_parse_sony_inzone_buds(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_sony_pulse3d(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -172,6 +188,7 @@ int octans_proto_parse_epos_h3pro(const uint8_t *buf, size_t len, int is_wired, 
 
 void octans_proto_build_hecate_headset(uint8_t report_id, uint8_t cmd, uint8_t out64[64]);
 int octans_proto_parse_hecate_headset(const uint8_t *buf, size_t len, uint8_t expected_rid, octans_proto_reading_t *out);
+int octans_proto_parse_hecate_g5_max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_hecate_tws(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_hecate_mouse04(uint8_t out64[64]);
 int octans_proto_parse_hecate_mouse04(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -224,6 +241,8 @@ int octans_proto_parse_ikf_linkcodec(const uint8_t *buf, size_t len, octans_prot
 int octans_proto_parse_valkyrie_par(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_eweadn_freq(int scheme_c, uint8_t out65[65]);
 int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_vgn_yjx(uint8_t command, uint8_t out65[65]);
+int octans_proto_parse_vgn_yjx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_eweadn_ydx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_vgn_zhou(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_vgn_siren_v2(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
@@ -241,9 +260,14 @@ int octans_proto_parse_indep(const uint8_t *buf,
 /** Check whether a proto_entry_t matches an enumerated HID interface. */
 int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info);
 
+/** Exact USB IDs whose vendor protocol is incompatible with generic probes. */
+int octans_proto_skip_generic(uint16_t vid, uint16_t pid);
+int octans_proto_is_b87_receiver(const octans_hid_info_t *info,
+                                 const octans_hid_info_t *ifaces, size_t count);
+
 /**
  * Execute one protocol table entry against an enumerated HID interface.
- * Returns 1 if a reading (valid, asleep, or offline) was produced, 0 otherwise.
+ * Returns 1 for battery or link status, 0 if no matching reply was read.
  */
 int octans_proto_query_iface(const proto_entry_t *e,
                              const octans_hid_info_t *info,

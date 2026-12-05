@@ -6,6 +6,7 @@
 #include <devpropdef.h>
 #include <objbase.h>
 #include <bluetoothapis.h>
+#include <windows.devices.bluetooth.h>
 
 #include "bluetooth.h"
 
@@ -70,9 +71,6 @@ typedef DWORD   (WINAPI *pfn_BluetoothGetDeviceInfo)(HANDLE hRadio, BLUETOOTH_DE
 static const IID OCTANS_IID_IAsyncInfo = {
     0x00000036u, 0x0000u, 0x0000u, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}
 };
-static const IID OCTANS_IID_IClosable = {
-    0x30D5A829u, 0x7FA4u, 0x4026u, {0x83, 0xBB, 0xD7, 0x5B, 0xAE, 0x4E, 0xA9, 0x9E}
-};
 static const IID OCTANS_IID_IBtDevStatics = {
     0x0991DF51u, 0x57DBu, 0x4725u, {0xBB, 0xD7, 0x84, 0xF6, 0x43, 0x27, 0xEC, 0x2C}
 };
@@ -95,18 +93,6 @@ typedef struct octans_com_async_info_vtbl {
     HRESULT (STDMETHODCALLTYPE *Close)(octans_com_async_info_t *);
 } octans_com_async_info_vtbl_t;
 struct octans_com_async_info { const octans_com_async_info_vtbl_t *v; };
-
-typedef struct octans_com_closable octans_com_closable_t;
-typedef struct octans_com_closable_vtbl {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(octans_com_closable_t *, REFIID, void **);
-    ULONG   (STDMETHODCALLTYPE *AddRef)(octans_com_closable_t *);
-    ULONG   (STDMETHODCALLTYPE *Release)(octans_com_closable_t *);
-    HRESULT (STDMETHODCALLTYPE *GetIids)(octans_com_closable_t *, ULONG *, IID **);
-    HRESULT (STDMETHODCALLTYPE *GetRuntimeClassName)(octans_com_closable_t *, octans_hstring_t *);
-    HRESULT (STDMETHODCALLTYPE *GetTrustLevel)(octans_com_closable_t *, int *);
-    HRESULT (STDMETHODCALLTYPE *Close)(octans_com_closable_t *);
-} octans_com_closable_vtbl_t;
-struct octans_com_closable { const octans_com_closable_vtbl_t *v; };
 
 typedef struct octans_com_async_op octans_com_async_op_t;
 typedef struct octans_com_async_op_vtbl {
@@ -181,19 +167,6 @@ typedef struct octans_com_btle_dev_vtbl {
 } octans_com_btle_dev_vtbl_t;
 struct octans_com_btle_dev { const octans_com_btle_dev_vtbl_t *v; };
 
-typedef struct octans_com_btle_statics octans_com_btle_statics_t;
-typedef struct octans_com_btle_statics_vtbl {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(octans_com_btle_statics_t *, REFIID, void **);
-    ULONG   (STDMETHODCALLTYPE *AddRef)(octans_com_btle_statics_t *);
-    ULONG   (STDMETHODCALLTYPE *Release)(octans_com_btle_statics_t *);
-    HRESULT (STDMETHODCALLTYPE *GetIids)(octans_com_btle_statics_t *, ULONG *, IID **);
-    HRESULT (STDMETHODCALLTYPE *GetRuntimeClassName)(octans_com_btle_statics_t *, octans_hstring_t *);
-    HRESULT (STDMETHODCALLTYPE *GetTrustLevel)(octans_com_btle_statics_t *, int *);
-    HRESULT (STDMETHODCALLTYPE *FromIdAsync)(octans_com_btle_statics_t *, octans_hstring_t, octans_com_async_op_t **);
-    HRESULT (STDMETHODCALLTYPE *FromBluetoothAddressAsync)(octans_com_btle_statics_t *, UINT64, octans_com_async_op_t **);
-} octans_com_btle_statics_vtbl_t;
-struct octans_com_btle_statics { const octans_com_btle_statics_vtbl_t *v; };
-
 typedef struct bt_dyn_apis {
     int loaded;
     pfn_RoInitialize ro_init;
@@ -238,16 +211,6 @@ static uint64_t parse_mac_u64(const char *mac) {
     return v;
 }
 
-static void close_and_release_winrt(IUnknown *obj) {
-    if (!obj) return;
-    octans_com_closable_t *closable = NULL;
-    if (SUCCEEDED(obj->lpVtbl->QueryInterface(obj, &OCTANS_IID_IClosable, (void **)&closable)) && closable) {
-        closable->v->Close(closable);
-        closable->v->Release(closable);
-    }
-    obj->lpVtbl->Release(obj);
-}
-
 /* Query WinRT BluetoothLEDevice or BluetoothDevice ConnectionStatus by 48-bit MAC.
  * Direct MAC lookup (no air scan). Returns: 1=connected, 0=disconnected, -1=unknown. */
 static int bt_winrt_query_conn(uint64_t addr, int is_ble, uint32_t *out_cod) {
@@ -272,10 +235,13 @@ static int bt_winrt_query_conn(uint64_t addr, int is_ble, uint32_t *out_cod) {
     if (SUCCEEDED(g_bt_apis.win_str_ref(cls_name, (UINT32)wcslen(cls_name), &hdr, &hstr))) {
         octans_com_async_op_t *op = NULL;
         if (is_ble) {
-            octans_com_btle_statics_t *st = NULL;
+            __x_ABI_CWindows_CDevices_CBluetooth_CIBluetoothLEDeviceStatics *st = NULL;
             if (SUCCEEDED(g_bt_apis.ro_factory(hstr, &OCTANS_IID_IBtLEDevStatics, (void **)&st)) && st) {
-                st->v->FromBluetoothAddressAsync(st, addr, &op);
-                st->v->Release(st);
+                __FIAsyncOperation_1_Windows__CDevices__CBluetooth__CBluetoothLEDevice *le_op = NULL;
+                if (SUCCEEDED(st->lpVtbl->FromBluetoothAddressAsync(st, addr, &le_op))) {
+                    op = (octans_com_async_op_t *)(void *)le_op;
+                }
+                st->lpVtbl->Release(st);
             }
         } else {
             octans_com_bt_statics_t *st = NULL;
@@ -318,10 +284,13 @@ static int bt_winrt_query_conn(uint64_t addr, int is_ble, uint32_t *out_cod) {
                                 }
                             }
                         }
-                        close_and_release_winrt((IUnknown *)raw_dev);
+                        /* This is a status lookup. WinRT Close can close a Bluetooth link. */
+                        IUnknown *device = (IUnknown *)raw_dev;
+                        device->lpVtbl->Release(device);
                     }
                 }
-                ai->v->Close(ai);
+                if (status == 0) ai->v->Cancel(ai);
+                else ai->v->Close(ai);
                 ai->v->Release(ai);
             }
             op->v->Release(op);

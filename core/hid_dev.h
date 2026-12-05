@@ -54,6 +54,9 @@ int octans_hid_write_output(octans_hid_dev_t *dev, const uint8_t *buf, size_t le
 /** Send Output report via WriteFile first (fallback HidD_SetOutputReport). Returns 0 or -1. */
 int octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *buf, size_t len);
 
+/** Send an Output report with overlapped WriteFile only. Returns 0 or -1. */
+int octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *buf, size_t len);
+
 /** Read one Input report with OVERLAPPED timeout. Returns >0 bytes, 0 timeout, -1 error. */
 int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint32_t timeout_ms);
 

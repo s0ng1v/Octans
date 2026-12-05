@@ -419,12 +419,19 @@ typedef struct hidpp_channel {
     octans_hid_dev_t long_dev;
     octans_hid_dev_t short_dev;
     int has_short;
+    int is_bluetooth;
     uint8_t swid_idx;
     int last_err;
     int last_err_is_v10;
     int last_wrote;
     uint8_t last_err_code;
 } hidpp_channel_t;
+
+static int hidpp_write(const hidpp_channel_t *ch, octans_hid_dev_t *dev,
+                       const uint8_t *report, size_t len) {
+    if (ch->is_bluetooth) return octans_hid_write_output_intr_only(dev, report, len);
+    return octans_hid_write_output(dev, report, len);
+}
 
 static int hidpp_xfer_once(hidpp_channel_t *ch,
                            uint8_t slot,
@@ -447,7 +454,7 @@ static int hidpp_xfer_once(hidpp_channel_t *ch,
     octans_hid_drain(&ch->long_dev, 8);
     if (ch->has_short) octans_hid_drain(&ch->short_dev, 8);
 
-    if (octans_hid_write_output(&ch->long_dev, req, sizeof(req)) < 0) {
+    if (hidpp_write(ch, &ch->long_dev, req, sizeof(req)) < 0) {
         return 0;
     }
     ch->last_wrote = 1;
@@ -590,7 +597,7 @@ static int hidpp_read_v10_slot(hidpp_channel_t *ch, uint8_t slot, octans_proto_r
         uint8_t req[7];
         octans_hidpp_build_short(slot, 0x81u, regs[i], req);
         octans_hid_drain(&ch->short_dev, 8);
-        if (octans_hid_write_output(&ch->short_dev, req, sizeof(req)) < 0) continue;
+        if (hidpp_write(ch, &ch->short_dev, req, sizeof(req)) < 0) continue;
 
         ULONGLONG deadline = GetTickCount64() + 450ULL;
         while (GetTickCount64() < deadline) {
@@ -654,7 +661,7 @@ static int hidpp_query_slot(hidpp_channel_t *ch,
      * packet while the receiver wakes them: no reply and no HID++ error frame, then the
      * retried ping answers in ~600-900 ms. Without this second chance a single 15 s poll
      * window is lost and the UI flickers into a false Sleeping state. */
-    if (!ping_ok && !ch->last_err && ch->last_wrote) {
+    if (!ch->is_bluetooth && !ping_ok && !ch->last_err && ch->last_wrote) {
         Sleep(60);
         ping_ok = hidpp_xfer(ch, slot, 0x00u, 0x01u, NULL, 0, 1200u, ping_ans);
     }
@@ -828,6 +835,7 @@ size_t octans_hidpp_poll_all(const octans_hid_info_t *ifaces,
 
         hidpp_channel_t ch;
         memset(&ch, 0, sizeof(ch));
+        ch.is_bluetooth = long_if->is_bluetooth;
         if (octans_hid_open(long_if->path, 1, 1, &ch.long_dev) < 0 || !ch.long_dev.can_write) {
             octans_hid_close(&ch.long_dev);
             continue;
