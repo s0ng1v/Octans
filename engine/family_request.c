@@ -5797,14 +5797,16 @@ static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
         }
     }
 
-    if (octans_hid_write_output_intr_only(dev, status_query, sizeof(status_query)) != 0) return 0;
     int got = 0;
-    for (unsigned i = 0; i < 3u; ++i) {
-        int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
-        if (n <= 0) return 0;
-        if (octans_proto_parse_inphic_m9(resp, (size_t)n, link_offline == 1, out)) {
-            got = 1;
-            break;
+    for (unsigned attempt = 0; attempt < 2u && !got; ++attempt) {
+        if (octans_hid_write_output_intr_only(dev, status_query, sizeof(status_query)) != 0) continue;
+        for (unsigned i = 0; i < 3u; ++i) {
+            int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
+            if (n <= 0) break;
+            if (octans_proto_parse_inphic_m9(resp, (size_t)n, link_offline == 1, out)) {
+                got = 1;
+                break;
+            }
         }
     }
     if (!got) return 0;
@@ -5813,7 +5815,8 @@ static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
      * device will not answer and must keep its battery reading rather than drop to 0%. */
     if (!out->asleep) {
         int charging = -1;
-        if (octans_hid_write_output_intr_only(dev, charge_query, sizeof(charge_query)) == 0) {
+        for (unsigned attempt = 0; attempt < 2u && charging < 0; ++attempt) {
+            if (octans_hid_write_output_intr_only(dev, charge_query, sizeof(charge_query)) != 0) continue;
             for (unsigned i = 0; i < 3u; ++i) {
                 int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
                 if (n <= 0) break;
