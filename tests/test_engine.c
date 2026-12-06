@@ -6300,6 +6300,27 @@ static void test_inphic_m9_24g(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9(status, sizeof(status) - 1u, 0, &r));
     status[1] = 0x05u;
     ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9(status, sizeof(status), 0, &r));
+
+    /* Charge flag: address 0x58, read through register 0x58 so it lands in buf[4].
+     * Captured live across a cable pull: 0x0F charging, 0xF0 on battery. */
+    uint8_t charging[8] = {0xB5, 0x05, 0x58, 0x04, 0x0F, 0x00, 0x00, 0x00};
+    uint8_t on_battery[8] = {0xB5, 0x05, 0x58, 0x04, 0xF0, 0x00, 0xFE, 0xF0};
+    int chg = -1;
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging), &chg));
+    ASSERT_EQ_INT(1, chg);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9_charge(on_battery, sizeof(on_battery), &chg));
+    ASSERT_EQ_INT(0, chg);
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging) - 1u, &chg));
+    charging[2] = 0x51u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging), &chg));
+    charging[2] = 0x58u;
+    charging[3] = 8u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging), &chg));
+    /* Undecodable value stays undecided instead of guessing a charge state. */
+    charging[3] = 4u;
+    charging[4] = 0x70u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging), &chg));
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(NULL, 8u, &chg));
 }
 
 static void test_delux_m900_and_cmk75(void) {

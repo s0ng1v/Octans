@@ -2308,9 +2308,22 @@ int octans_proto_parse_inphic_m9(const uint8_t *buf, size_t len, int link_offlin
     out->link_online = !link_offline;
     out->asleep = link_offline != 0;
     out->battery_percent = (out->asleep && pct == 0u) ? -1 : (int8_t)pct;
-    /* The 2.4G dongle exposes no charge flag, so never claim a charging state. */
+    /* Charge state lives in address 0x58 (0x0F charging / 0xF0 on battery);
+     * see the charge parser. */
     out->power_state = out->asleep ? OCTANS_PWR_SLEEPING : OCTANS_PWR_DISCHARGING;
     out->valid = 1;
+    return 1;
+}
+
+int octans_proto_parse_inphic_m9_charge(const uint8_t *buf, size_t len, int *charging) {
+    /* Register 0x58 returns addresses 0x58-0x5B, so 0x58 is buf[4].
+     * Captured live: 0x0F while charging, 0xF0 on battery (the two values are
+     * bitwise complements; anything else is left undecided). */
+    if (!buf || !charging || len != 8u || buf[0] != 0xB5u || buf[1] != 0x05u ||
+        buf[2] != 0x58u || buf[3] != 4u) return 0;
+    if (buf[4] == 0x0Fu) *charging = 1;
+    else if (buf[4] == 0xF0u) *charging = 0;
+    else return 0;
     return 1;
 }
 
@@ -5768,6 +5781,7 @@ static int query_hp_e1lv(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
 static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
     static const uint8_t status_query[8] = {0xB5u, 0x20u};
     static const uint8_t link_query[8] = {0xB5u, 0x01u};
+    static const uint8_t charge_query[8] = {0xB5u, 0x05u, 0x58u, 0x04u};
     uint8_t resp[8];
     int link_offline = -1;
 
@@ -5784,12 +5798,33 @@ static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
     }
 
     if (octans_hid_write_output_intr_only(dev, status_query, sizeof(status_query)) != 0) return 0;
+    int got = 0;
     for (unsigned i = 0; i < 3u; ++i) {
         int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
         if (n <= 0) return 0;
-        if (octans_proto_parse_inphic_m9(resp, (size_t)n, link_offline == 1, out)) return 1;
+        if (octans_proto_parse_inphic_m9(resp, (size_t)n, link_offline == 1, out)) {
+            got = 1;
+            break;
+        }
     }
-    return 0;
+    if (!got) return 0;
+
+    /* Charging lives in address 0x58. Only probe it while awake; a sleeping
+     * device will not answer and must keep its battery reading rather than drop to 0%. */
+    if (!out->asleep) {
+        int charging = -1;
+        if (octans_hid_write_output_intr_only(dev, charge_query, sizeof(charge_query)) == 0) {
+            for (unsigned i = 0; i < 3u; ++i) {
+                int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
+                if (n <= 0) break;
+                if (octans_proto_parse_inphic_m9_charge(resp, (size_t)n, &charging)) break;
+            }
+        }
+        if (charging == 1) {
+            out->power_state = out->battery_percent == 100 ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING;
+        }
+    }
+    return 1;
 }
 
 static int query_vgn_yjx(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
