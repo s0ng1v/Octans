@@ -2298,6 +2298,22 @@ int octans_proto_parse_hp_e1lv(const uint8_t *buf, size_t len, int link_offline,
     return 1;
 }
 
+int octans_proto_parse_inphic_m9(const uint8_t *buf, size_t len, int link_offline,
+                                 octans_proto_reading_t *out) {
+    /* Captured 0x20 status reply: B5 20 04 43 00 00 0F 00 -> 0x43 = 67%. */
+    if (!buf || !out || len != 8u || buf[0] != 0xB5u || buf[1] != 0x20u ||
+        buf[2] != 0x04u || buf[3] > 100u) return 0;
+
+    uint8_t pct = buf[3];
+    out->link_online = !link_offline;
+    out->asleep = link_offline != 0;
+    out->battery_percent = (out->asleep && pct == 0u) ? -1 : (int8_t)pct;
+    /* The 2.4G dongle exposes no charge flag, so never claim a charging state. */
+    out->power_state = out->asleep ? OCTANS_PWR_SLEEPING : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || len < 9u || !out) return 0;
     size_t base = 0;
@@ -4991,6 +5007,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 8u ||
          info->output_len != 8u || info->feature_len != 0u ||
          _wcsicmp(info->product, L"HP Engineer 1 Mouse") != 0)) return 0;
+    if (e->variant == VAR_INDEP_INPHIC_M9 &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len != 8u ||
+         info->output_len != 8u || info->feature_len != 0u)) return 0;
     if (e->variant == VAR_INDEP_XIBERIA_K03S &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u ||
          _wcsicmp(info->product, L"XIBERIA K03S") != 0)) return 0;
@@ -5742,6 +5761,33 @@ static int query_hp_e1lv(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
         int n = octans_hid_read_input(dev, resp, sizeof(resp), 60u);
         if (n <= 0) break;
         if (octans_proto_parse_hp_e1lv(resp, (size_t)n, link_offline, out)) return 1;
+    }
+    return 0;
+}
+
+static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    static const uint8_t status_query[8] = {0xB5u, 0x20u};
+    static const uint8_t link_query[8] = {0xB5u, 0x01u};
+    uint8_t resp[8];
+    int link_offline = -1;
+
+    octans_hid_drain(dev, 32);
+    if (octans_hid_write_output_intr_only(dev, link_query, sizeof(link_query)) != 0) return 0;
+    for (unsigned i = 0; i < 3u; ++i) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
+        if (n <= 0) break;
+        if (n == (int)sizeof(resp) && resp[0] == 0xB5u && resp[1] == 0x01u &&
+            resp[3] == 0x38u && resp[2] <= 1u) {
+            link_offline = resp[2] == 0u;
+            break;
+        }
+    }
+
+    if (octans_hid_write_output_intr_only(dev, status_query, sizeof(status_query)) != 0) return 0;
+    for (unsigned i = 0; i < 3u; ++i) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
+        if (n <= 0) return 0;
+        if (octans_proto_parse_inphic_m9(resp, (size_t)n, link_offline == 1, out)) return 1;
     }
     return 0;
 }
@@ -7462,6 +7508,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_INDEP_HP_E1LV && dev.input_len == 8u &&
                    dev.output_len == 8u && dev.can_read) {
             ok = query_hp_e1lv(&dev, out);
+        } else if (e->variant == VAR_INDEP_INPHIC_M9 && dev.input_len == 8u &&
+                   dev.output_len == 8u && dev.can_read) {
+            ok = query_inphic_m9(&dev, out);
         } else if ((e->variant == VAR_INDEP_HECATE_HEADSET || e->variant == VAR_INDEP_HECATE_TWS) &&
                    dev.output_len >= 64u && dev.input_len >= 64u && dev.can_read) {
             const int g5_max_receiver = info->vid == 0x35BBu && info->pid == 0xA00Bu;

@@ -6252,6 +6252,56 @@ static void test_hp_e1lv_24g(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_hp_e1lv(power, sizeof(power), 0, &r));
 }
 
+static void test_inphic_m9_24g(void) {
+    octans_hid_info_t info = {
+        .vid = 0x1EA7u, .pid = 0x0064u, .usage_page = 0xFFB5u, .usage = 0x0001u,
+        .input_len = 8u, .output_len = 8u, .interface_num = -1
+    };
+    wcscpy(info.product, L"2.4G Mouse");
+    ASSERT_EQ_INT(VAR_INDEP_INPHIC_M9, first_matching_variant_info(&info));
+    info.output_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.output_len = 8u;
+    info.feature_len = 8u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.feature_len = 0u;
+    info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.is_bluetooth = 0;
+    info.usage = 0x0002u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    /* Captured live 0x20 status reply from the 2.4G dongle. */
+    uint8_t status[8] = {0xB5, 0x20, 0x04, 0x43, 0x00, 0x00, 0x0F, 0x00};
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9(status, sizeof(status), 0, &r));
+    ASSERT_EQ_INT(67, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.link_online);
+
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9(status, sizeof(status), 1, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(0, r.link_online);
+
+    status[3] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9(status, sizeof(status), 1, &r));
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    status[3] = 100u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9(status, sizeof(status), 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    status[3] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9(status, sizeof(status), 0, &r));
+    status[3] = 67u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9(status, sizeof(status) - 1u, 0, &r));
+    status[1] = 0x05u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9(status, sizeof(status), 0, &r));
+}
+
 static void test_delux_m900_and_cmk75(void) {
     octans_hid_info_t info = {
         .vid = 0x320Fu, .usage_page = 0xFF1Cu, .usage = 0x0092u,
@@ -6551,6 +6601,7 @@ int main(void) {
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
     test_hp_e1lv_24g();
+    test_inphic_m9_24g();
     test_sony_h9();
     test_atk_phantom_8k();
     test_aula_kunlun_x5_ultra();
