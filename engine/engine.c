@@ -823,6 +823,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             }
         }
     }
+    /* Cached devices.ini rules and broad-scan hits build their own readings: name every
+     * adapted model the same way before dedup so one device never shows two labels. */
+    for (size_t i = 0; i < rcount; ++i) {
+        octans_proto_apply_localized_name(readings[i].vid, readings[i].pid, &readings[i]);
+    }
     octans_merge_apply(&eng->merge, readings, rcount, now_ms);
 
     eng->initial_poll_done = 1;
