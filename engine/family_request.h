@@ -448,6 +448,12 @@ int octans_proto_parse_fantech_raigor(const uint8_t *buf, size_t len, octans_pro
 void octans_proto_build_8bitdo_ult2(uint8_t out64[64]);
 int octans_proto_parse_8bitdo_ult2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
+/* ---- Leadjoy Xeno Pro (天剑Pro): 65B A5/CC83 TLV telemetry on 4131:830A MI_03 ---- */
+/* The 0x0E frame is a ~5 s periodic push, so the live path is zero-write TX_LISTEN;
+ * the builder only mirrors the official DLL's read-only GetBatteryLevel request. */
+void octans_proto_build_leadjoy_xeno(uint8_t out65[65]);
+int octans_proto_parse_leadjoy_xeno(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
 /* ---- Live HID transport runner ---- */
 
 /** Check whether a proto_entry_t matches an enumerated HID interface. */

@@ -10397,6 +10397,345 @@ static void test_eweadn_smart875(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_eweadn_s875(bad, sizeof(bad), &r));
 }
 
+/* ---- Leadjoy (动感指尖) 天剑Pro / Xeno Pro, 2.4G (4131:830A MI_03) ----
+ * ALL byte arrays below are REAL frames from the official device_manager_lib.dll,
+ * captured with a native hid_write / hid_read_timeout hook and by zero-write
+ * passive Win32 ReadFile listens. Sources (all in build/):
+ *   hid_frames.log, hid_states.log, hid_charging.log, hid_reconnect.log,
+ *   hid_charging_errors.log, hid_full.log, hid_full_transition.log;
+ *   plus %TEMP%\octans-re\passive_830a.txt.
+ * Frames are stored with the Win32 Report ID 0x00 prefix; a test pads them to
+ * the 65-byte length that octans_hid_read_input() actually returns. */
+
+/* Nine real cmd=0x0E telemetry frames (78/80/82/84/85/87/88/90/92 %).
+ * No real 100 % frame exists: at full charge the controller is on the wired /
+ * charging link (4131:8008), 4131:830A MI_03 disappears and cmd=0x0E times out,
+ * so the receiver emits no battery telemetry at all (see hid_full_transition.log). */
+static const uint8_t lj_xeno_bat78[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u,
+    0x83u, 0xA2u, 0x6Du, 0x62u, 0x4Eu, 0xA2u, 0x73u, 0x62u, 0x00u, 0xA2u, 0x63u, 0x73u, 0x00u, 0x6Au };
+static const uint8_t lj_xeno_bat80[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u,
+    0x83u, 0xA2u, 0x6Du, 0x62u, 0x50u, 0xA2u, 0x73u, 0x62u, 0x00u, 0xA2u, 0x63u, 0x73u, 0x00u, 0x6Cu };
+static const uint8_t lj_xeno_bat82[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u,
+    0x83u, 0xA2u, 0x6Du, 0x62u, 0x52u, 0xA2u, 0x73u, 0x62u, 0x00u, 0xA2u, 0x63u, 0x73u, 0x00u, 0x6Eu };
+static const uint8_t lj_xeno_bat84[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u,
+    0x83u, 0xA2u, 0x6Du, 0x62u, 0x54u, 0xA2u, 0x73u, 0x62u, 0x00u, 0xA2u, 0x63u, 0x73u, 0x00u, 0x70u };
+static const uint8_t lj_xeno_bat85[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u,
+    0x83u, 0xA2u, 0x6Du, 0x62u, 0x55u, 0xA2u, 0x73u, 0x62u, 0x00u, 0xA2u, 0x63u, 0x73u, 0x00u, 0x71u };
+static const uint8_t lj_xeno_bat87[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u,
+    0x83u, 0xA2u, 0x6Du, 0x62u, 0x57u, 0xA2u, 0x73u, 0x62u, 0x00u, 0xA2u, 0x63u, 0x73u, 0x00u, 0x73u };
+static const uint8_t lj_xeno_bat88[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u,
+    0x83u, 0xA2u, 0x6Du, 0x62u, 0x58u, 0xA2u, 0x73u, 0x62u, 0x00u, 0xA2u, 0x63u, 0x73u, 0x00u, 0x74u };
+static const uint8_t lj_xeno_bat90[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u,
+    0x83u, 0xA2u, 0x6Du, 0x62u, 0x5Au, 0xA2u, 0x73u, 0x62u, 0x00u, 0xA2u, 0x63u, 0x73u, 0x00u, 0x76u };
+/* Captured 2026-12-11 22:34:06 in build/hid_full.log, official DLL 8x reported
+ * percentage=92, master_battery=92, slave_battery=0, is_charging=false. */
+static const uint8_t lj_xeno_bat92[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u,
+    0x83u, 0xA2u, 0x6Du, 0x62u, 0x5Cu, 0xA2u, 0x73u, 0x62u, 0x00u, 0xA2u, 0x63u, 0x73u, 0x00u, 0x78u };
+
+/* Real GetBatteryLevel request (also observed as a request echo during charging timeout). */
+static const uint8_t lj_xeno_req[] = {
+    0x00u, 0xA5u, 0x08u, 0xCCu, 0x81u, 0xA1u, 0x63u, 0x0Eu, 0x0Cu };
+
+/* Real non-battery pushes: identity (0x0D/0x11/0x0C) and controller mode (0x2A).
+ * These are what the 4131:8008 receiver keeps emitting while the controller is
+ * charging / offline, and they MUST NOT be mistaken for a battery reply. */
+static const uint8_t lj_xeno_push_0d_rx[] = {
+    0x00u, 0xA5u, 0x1Eu, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Du, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u, 0xB0u,
+    0x34u, 0x31u, 0x34u, 0x30u, 0x42u, 0x31u, 0x39u, 0x42u, 0x34u, 0x31u, 0x34u, 0x30u, 0x34u, 0x36u, 0x38u, 0x46u, 0x54u };
+static const uint8_t lj_xeno_push_11_rx[] = {
+    0x00u, 0xA5u, 0x16u, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x11u, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u, 0xA8u,
+    0x58u, 0x65u, 0x6Eu, 0x61u, 0x5Fu, 0x52u, 0x32u, 0x30u, 0x7Fu };
+static const uint8_t lj_xeno_push_0c_rx[] = {
+    0x00u, 0xA5u, 0x13u, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Cu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u, 0xA5u,
+    0x32u, 0x37u, 0x2Eu, 0x30u, 0x38u, 0xD4u };
+static const uint8_t lj_xeno_push_0d_ctrl[] = {
+    0x00u, 0xA5u, 0x1Eu, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Du, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u, 0xB0u,
+    0x37u, 0x39u, 0x36u, 0x31u, 0x41u, 0x34u, 0x39u, 0x38u, 0x46u, 0x31u, 0x45u, 0x38u, 0x44u, 0x33u, 0x34u, 0x42u, 0x8Au };
+static const uint8_t lj_xeno_push_2a[] = {
+    0x00u, 0xA5u, 0x14u, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x2Au, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u, 0x82u,
+    0xA1u, 0x6Cu, 0x02u, 0xA1u, 0x6Du, 0x00u, 0xEEu };
+static const uint8_t lj_xeno_push_11_pro[] = {
+    0x00u, 0xA5u, 0x1Cu, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x11u, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u, 0x82u,
+    0xA1u, 0x6Du, 0xA8u, 0x58u, 0x65u, 0x6Eu, 0x6Fu, 0x5Fu, 0x50u, 0x72u, 0x6Fu, 0xA1u, 0x73u, 0x00u, 0xB4u };
+static const uint8_t lj_xeno_push_0c_pro[] = {
+    0x00u, 0xA5u, 0x16u, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Cu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u, 0xA8u,
+    0x37u, 0x31u, 0x2Eu, 0x31u, 0x36u, 0x2Eu, 0x31u, 0x37u, 0x6Eu };
+
+/* Real checksum-INVALID "mixed" frames: the official DLL reused its hid_read_timeout
+ * buffer while reassembling JSON, so an A5/1A header was spliced onto ASCII text.
+ * These prove a parser must validate more than the frame header. */
+static const uint8_t lj_xeno_mix_status[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0x61u, 0x74u, 0x75u, 0x73u, 0x22u, 0x3Au, 0x22u, 0x4Fu, 0x6Bu,
+    0x22u, 0x2Cu, 0x22u, 0x63u, 0x6Fu, 0x6Eu, 0x74u, 0x65u, 0x6Eu, 0x74u, 0x22u, 0x3Au, 0x7Bu };
+static const uint8_t lj_xeno_mix_cmd[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x00u, 0xA1u, 0x72u, 0x6Bu,
+    0x22u, 0x2Cu, 0x22u, 0x63u, 0x6Fu, 0x6Eu, 0x74u, 0x65u, 0x6Eu, 0x74u, 0x22u, 0x3Au, 0x7Bu };
+static const uint8_t lj_xeno_mix_env[] = {
+    0x00u, 0xA5u, 0x1Au, 0xCCu, 0x83u, 0xA1u, 0x63u, 0x0Eu, 0xA1u, 0x65u, 0x3Au, 0x22u, 0x4Fu, 0x6Bu,
+    0x22u, 0x2Cu, 0x22u, 0x63u, 0x6Fu, 0x6Eu, 0x74u, 0x65u, 0x6Eu, 0x74u, 0x22u, 0x3Au, 0x7Bu };
+static const uint8_t lj_xeno_mix_long[] = {
+    0x00u, 0xA5u, 0x22u, 0x73u, 0x74u, 0x61u, 0x74u, 0x75u, 0x73u, 0x22u, 0x3Au, 0x22u, 0x4Fu, 0x6Bu,
+    0x22u, 0x2Cu, 0x22u, 0x63u, 0x6Fu, 0x6Eu, 0x74u, 0x65u, 0x6Eu, 0x74u, 0x22u, 0x3Au, 0x7Bu, 0x22u,
+    0x76u, 0x65u, 0x72u, 0x73u, 0x69u, 0x6Fu, 0x6Eu };
+
+static void lj_xeno_pad(uint8_t dst[65], const uint8_t *real, size_t n) {
+    memset(dst, 0, 65u);
+    memcpy(dst, real, n <= 65u ? n : 65u);
+}
+
+static const proto_entry_t *lj_xeno_entry(void) {
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_INDEP_LEADJOY_XENO) return &g_protocols[i];
+    }
+    return NULL;
+}
+
+static void lj_xeno_info(octans_hid_info_t *info) {
+    memset(info, 0, sizeof(*info));
+    info->vid = 0x4131u;
+    info->pid = 0x830Au;
+    info->usage_page = 0xFF80u;
+    info->usage = 0x0001u;
+    info->interface_num = 3;
+    info->input_len = 65u;
+    info->output_len = 65u;
+    info->feature_len = 0u;
+    wcscpy(info->product, L"Hid Gamepade");
+    wcscpy(info->manufacturer, L"LiteEMF");
+    strcpy(info->group_key, "vid_4131&pid_830a");
+}
+
+static void test_leadjoy_xeno_pro(void) {
+    octans_hid_info_t info;
+    octans_proto_reading_t r;
+    uint8_t req[65], buf[65];
+    const proto_entry_t *e = lj_xeno_entry();
+    ASSERT_TRUE(e != NULL);
+    if (!e) return;
+    lj_xeno_info(&info);
+
+    /* ---- 1. Positive + negative octans_proto_matches_iface(), zero collisions ---- */
+    ASSERT_EQ_INT(1, octans_proto_matches_iface(e, &info));
+    ASSERT_EQ_INT((int)VAR_INDEP_LEADJOY_XENO, first_matching_variant_info(&info));
+    ASSERT_EQ_INT((int)VAR_INDEP_LEADJOY_XENO, first_matching_variant_two_pass(&info));
+    /* A lookup without collection lengths must NOT match: the exact 65/65/0 caps are
+     * part of the guard, so an under-specified interface is never claimed. */
+    ASSERT_EQ_INT(-1, first_matching_variant(0x4131u, 0x830Au, 0xFF80u, 0x0001u, 3));
+    ASSERT_EQ_INT((int)FAM_INDEP, (int)e->family);
+    ASSERT_EQ_INT((int)TX_LISTEN, (int)e->tx);
+    ASSERT_EQ_INT((int)OCTANS_DEV_GAMEPAD, (int)e->kind);
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)e->conn);
+    ASSERT_EQ_INT(0x00, (int)octans_dec8(e->report_id, 5u));
+    ASSERT_EQ_INT(0x4131u, (int)octans_dec16(e->vid, 1u));
+    ASSERT_EQ_INT(0x830Au, (int)octans_dec16(e->pid, 2u));
+    ASSERT_EQ_INT(0xFF80u, (int)octans_dec16(e->usage_page, 3u));
+    ASSERT_EQ_INT(0x0001u, (int)octans_dec16(e->usage, 4u));
+    ASSERT_EQ_INT(3, (int)e->interface_num);
+    ASSERT_TRUE((e->flags & PROTO_F_PASSIVE_ONLY) != 0);
+    ASSERT_TRUE((e->flags & PROTO_F_FORCE_NAME) != 0);
+    ASSERT_TRUE((e->flags & PROTO_F_DRAIN_FIRST) == 0);
+
+    {   /* Each field of the real collection is mandatory: no sibling or receiver collision. */
+        octans_hid_info_t bad = info; bad.pid = 0x8008u;
+        ASSERT_EQ_INT(0, octans_proto_matches_iface(e, &bad));
+        bad = info; bad.interface_num = 1;
+        ASSERT_EQ_INT(0, octans_proto_matches_iface(e, &bad));
+        bad = info; bad.usage_page = 0xFF00u;
+        ASSERT_EQ_INT(0, octans_proto_matches_iface(e, &bad));
+        bad = info; bad.usage = 0x0002u;
+        ASSERT_EQ_INT(0, octans_proto_matches_iface(e, &bad));
+        bad = info; bad.input_len = 64u;
+        ASSERT_EQ_INT(0, octans_proto_matches_iface(e, &bad));
+        bad = info; bad.output_len = 64u;
+        ASSERT_EQ_INT(0, octans_proto_matches_iface(e, &bad));
+        bad = info; bad.feature_len = 9u;
+        ASSERT_EQ_INT(0, octans_proto_matches_iface(e, &bad));
+        bad = info; bad.is_bluetooth = 1;
+        ASSERT_EQ_INT(0, octans_proto_matches_iface(e, &bad));
+        bad = info; bad.is_system_exclusive = 1;
+        ASSERT_EQ_INT(0, octans_proto_matches_iface(e, &bad));
+        /* R20 receiver (identity-only collection) must not claim this row. */
+        bad = info; bad.pid = 0x8008u; bad.interface_num = -1;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&bad));
+        ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+        /* Same VID:PID with an OS-exclusive keyboard/mouse sibling. */
+        bad = info; bad.interface_num = 1; bad.usage_page = 0x0001u; bad.usage = 0x0006u;
+        bad.input_len = 18u; bad.output_len = 2u; bad.is_system_exclusive = 1;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&bad));
+        ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    }
+    /* Exact-row guard prevents generic wildcard probes on both Leadjoy IDs. */
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x4131u, 0x830Au));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x4131u, 0x8008u));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+    /* Unrelated existing brands keep their own variants. */
+    ASSERT_TRUE(first_matching_variant(0x24AEu, 0x14A9u, 0xFF00u, 0x000Eu, 2) !=
+                (int)VAR_INDEP_LEADJOY_XENO);
+    ASSERT_TRUE(first_matching_variant(0x2DC8u, 0x310Bu, 0xFF7Au, 0x0001u, -1) !=
+                (int)VAR_INDEP_LEADJOY_XENO);
+
+    /* ---- 2. Builder frame & checksum (matches the official DLL's request exactly) ---- */
+    octans_proto_build_leadjoy_xeno(req);
+    ASSERT_EQ_INT(0, memcmp(req, lj_xeno_req, sizeof(lj_xeno_req)));
+    ASSERT_EQ_INT(0x00, (int)req[0]);
+    ASSERT_EQ_INT(0xA5, (int)req[1]);
+    ASSERT_EQ_INT(0x08, (int)req[2]);
+    ASSERT_EQ_INT(0xCC, (int)req[3]);
+    ASSERT_EQ_INT(0x81, (int)req[4]);
+    ASSERT_EQ_INT(0xA1, (int)req[5]);
+    ASSERT_EQ_INT(0x63, (int)req[6]);
+    ASSERT_EQ_INT(0x0E, (int)req[7]);
+    ASSERT_EQ_INT(0x0C, (int)req[8]);
+    ASSERT_EQ_INT((int)octans_crc_sum_range(req, 1u, 7u), (int)req[8]);
+    { int zeros = 1;
+      for (size_t i = 9; i < 65u; ++i) if (req[i] != 0u) zeros = 0;
+      ASSERT_EQ_INT(1, zeros); }
+
+    /* ---- 3. Parser on REAL hardware/driver frames: 9 battery levels ---- */
+    {
+        struct { const uint8_t *f; size_t n; int pct; } cases[] = {
+            { lj_xeno_bat78, sizeof(lj_xeno_bat78), 78 },
+            { lj_xeno_bat80, sizeof(lj_xeno_bat80), 80 },
+            { lj_xeno_bat82, sizeof(lj_xeno_bat82), 82 },
+            { lj_xeno_bat84, sizeof(lj_xeno_bat84), 84 },
+            { lj_xeno_bat85, sizeof(lj_xeno_bat85), 85 },
+            { lj_xeno_bat87, sizeof(lj_xeno_bat87), 87 },
+            { lj_xeno_bat88, sizeof(lj_xeno_bat88), 88 },
+            { lj_xeno_bat90, sizeof(lj_xeno_bat90), 90 },
+            { lj_xeno_bat92, sizeof(lj_xeno_bat92), 92 }
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            lj_xeno_pad(buf, cases[i].f, cases[i].n);
+            /* sum8 = pct + 0x1C, verified on all real frames (incl. the charge rebound). */
+            ASSERT_EQ_INT((int)((cases[i].pct + 0x1C) & 0xFF), (int)buf[26]);
+            octans_reading_init(&r);
+            ASSERT_EQ_INT(1, octans_proto_parse_leadjoy_xeno(buf, 65u, &r));
+            ASSERT_EQ_INT(cases[i].pct, (int)r.battery_percent);
+            ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)r.power_state);
+            ASSERT_EQ_INT(1, (int)r.valid);
+            ASSERT_EQ_INT(0, (int)r.offline);
+            ASSERT_EQ_INT(0, (int)r.asleep);
+            /* Same frame through the runner's real dispatch path. */
+            octans_reading_init(&r);
+            ASSERT_EQ_INT(1, octans_proto_parse_indep(buf, 65u, VAR_INDEP_LEADJOY_XENO, &r));
+            ASSERT_EQ_INT(cases[i].pct, (int)r.battery_percent);
+            /* hidapi-style buffer without the Report ID, and a buffer cut at sum8. */
+            octans_reading_init(&r);
+            ASSERT_EQ_INT(1, octans_proto_parse_leadjoy_xeno(buf + 1, 64u, &r));
+            ASSERT_EQ_INT(cases[i].pct, (int)r.battery_percent);
+            octans_reading_init(&r);
+            ASSERT_EQ_INT(1, octans_proto_parse_leadjoy_xeno(buf, 27u, &r));
+            ASSERT_EQ_INT(cases[i].pct, (int)r.battery_percent);
+            /* Another variant must never parse this frame. */
+            octans_reading_init(&r);
+            ASSERT_EQ_INT(0, octans_proto_parse_indep(buf, 65u, VAR_INDEP_MSI_GM41, &r));
+        }
+    }
+
+    /* ---- 4. Charging / offline: identity pushes and request echoes are rejected ---- */
+    {
+        struct { const uint8_t *f; size_t n; } rejects[] = {
+            { lj_xeno_push_0d_rx,   sizeof(lj_xeno_push_0d_rx) },
+            { lj_xeno_push_11_rx,   sizeof(lj_xeno_push_11_rx) },
+            { lj_xeno_push_0c_rx,   sizeof(lj_xeno_push_0c_rx) },
+            { lj_xeno_push_0d_ctrl, sizeof(lj_xeno_push_0d_ctrl) },
+            { lj_xeno_push_2a,      sizeof(lj_xeno_push_2a) },
+            { lj_xeno_push_11_pro,  sizeof(lj_xeno_push_11_pro) },
+            { lj_xeno_push_0c_pro,  sizeof(lj_xeno_push_0c_pro) },
+            { lj_xeno_req,          sizeof(lj_xeno_req) },
+            { lj_xeno_mix_status,   sizeof(lj_xeno_mix_status) },
+            { lj_xeno_mix_cmd,      sizeof(lj_xeno_mix_cmd) },
+            { lj_xeno_mix_env,      sizeof(lj_xeno_mix_env) },
+            { lj_xeno_mix_long,     sizeof(lj_xeno_mix_long) }
+        };
+        for (size_t i = 0; i < sizeof(rejects) / sizeof(rejects[0]); ++i) {
+            lj_xeno_pad(buf, rejects[i].f, rejects[i].n);
+            octans_reading_init(&r);
+            ASSERT_EQ_INT(0, octans_proto_parse_leadjoy_xeno(buf, 65u, &r));
+            ASSERT_EQ_INT(0, (int)r.valid);
+            ASSERT_EQ_INT(-1, (int)r.battery_percent);
+            octans_reading_init(&r);
+            ASSERT_EQ_INT(0, octans_proto_parse_indep(buf, 65u, VAR_INDEP_LEADJOY_XENO, &r));
+            ASSERT_EQ_INT(0, (int)r.valid);   /* never a fake 0% or a stale reading */
+        }
+    }
+
+    /* ---- 5. Strict response validation: mutate one real frame at a time ---- */
+    {
+        lj_xeno_pad(buf, lj_xeno_bat82, sizeof(lj_xeno_bat82));
+        uint8_t t[65];
+        struct { size_t off; uint8_t val; } muts[] = {
+            { 1u, 0xA6u },  /* A5 magic */      { 2u, 0x19u },  /* len */
+            { 3u, 0xCDu },  /* CC */            { 4u, 0x81u },  /* 83 -> request magic */
+            { 5u, 0xA2u },  { 6u, 0x64u },                      /* A1 63 */
+            { 7u, 0x0Du },  /* cmd echo */       { 8u, 0xA2u },
+            { 9u, 0x66u },  { 10u, 0x01u }, { 11u, 0xA2u }, { 12u, 0x73u },
+            { 13u, 0x82u }, /* telemetry tag */ { 14u, 0xA3u }, { 15u, 0x6Eu }, { 16u, 0x63u },
+            { 18u, 0xA3u }, { 19u, 0x74u }, { 20u, 0x63u },
+            { 22u, 0xA3u }, { 23u, 0x64u }, { 24u, 0x74u },
+            { 26u, 0x6Fu }  /* bad sum8 */
+        };
+        for (size_t i = 0; i < sizeof(muts) / sizeof(muts[0]); ++i) {
+            memcpy(t, buf, sizeof(t));
+            t[muts[i].off] = muts[i].val;
+            octans_reading_init(&r);
+            ASSERT_EQ_INT(0, octans_proto_parse_leadjoy_xeno(t, 65u, &r));
+            ASSERT_EQ_INT(0, (int)r.valid);
+        }
+        /* >100 % with a CORRECT checksum: proves the range check is not just the checksum. */
+        memcpy(t, buf, sizeof(t));
+        t[17] = 0x65u;                        /* 101 % */
+        t[26] = octans_crc_sum_range(t, 1u, 25u);
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_leadjoy_xeno(t, 65u, &r));
+        ASSERT_EQ_INT(0, (int)r.valid);
+        /* Short / null inputs. */
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_leadjoy_xeno(buf, 26u, &r));
+        ASSERT_EQ_INT(0, octans_proto_parse_leadjoy_xeno(buf, 1u, &r));
+        ASSERT_EQ_INT(0, octans_proto_parse_leadjoy_xeno(NULL, 65u, &r));
+        ASSERT_EQ_INT(0, octans_proto_parse_leadjoy_xeno(buf, 65u, NULL));
+        /* FULL-charge boundary: SYNTHETIC, not a captured frame. At 100 % the
+         * controller sits on the charging/wired link and emits no 0x0E telemetry
+         * (build/hid_full_transition.log), so a real 100 % frame is unobtainable.
+         * The checksum is derived from the measured rule sum8 = pct + 0x1C
+         * (verified on all 9 real levels incl. 92 % -> 0x78): 100 + 0x1C = 0x80. */
+        memcpy(t, buf, sizeof(t));
+        t[17] = 0x64u;
+        t[26] = octans_crc_sum_range(t, 1u, 25u);
+        ASSERT_EQ_INT((int)((100 + 0x1C) & 0xFF), (int)t[26]);   /* 0x80 */
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_leadjoy_xeno(t, 65u, &r));
+        ASSERT_EQ_INT(100, (int)r.battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)r.power_state);
+        ASSERT_EQ_INT(0, (int)r.offline);
+    }
+
+    /* ---- 6. Reading initialization: forced name + receiver-online inference ---- */
+    {
+        octans_proto_init_reading_from_entry(e, &info, &r);
+        ASSERT_EQ_INT(0, (int)r.valid);
+        ASSERT_EQ_INT(-1, (int)r.battery_percent);
+        ASSERT_EQ_INT(1, (int)r.drop_when_missing);   /* offline => card disappears, no stale % */
+        ASSERT_EQ_INT((int)OCTANS_DEV_GAMEPAD, (int)r.kind);
+        ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)r.conn);
+        ASSERT_EQ_INT(0x4131u, (int)r.vid);
+        ASSERT_EQ_INT(0x830Au, (int)r.pid);
+        ASSERT_TRUE(wcscmp(r.name, L"Leadjoy Xeno Pro (TianJian Pro)") == 0);
+        ASSERT_TRUE(wcscmp(r.brand, L"Leadjoy") == 0);
+        ASSERT_TRUE(strncmp(r.source_tag, "fam_", 4) == 0);
+    }
+}
+
 int main(void) {
     test_dav3_langtu_and_cloud_flight();
     test_delux_m900_and_cmk75();
@@ -10491,6 +10830,7 @@ int main(void) {
     test_misiom_m720_and_atk_a9pro();
     test_monka_mk6075pro_24g();
     test_eweadn_smart875();
+    test_leadjoy_xeno_pro();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

@@ -255,7 +255,9 @@ typedef enum octans_proto_variant {
     VAR_KB_KEYCHRON_BEACON,
     VAR_INDEP_INPHIC_BYKC,
     VAR_INDEP_8BITDO_RETRO108,
-    VAR_INDEP_MS4000
+    VAR_INDEP_MS4000,
+    /* Leadjoy (动感指尖) 天剑Pro / Xeno Pro: 65B A5-TLV telemetry on 2.4G. */
+    VAR_INDEP_LEADJOY_XENO
 } octans_proto_variant_t;
 
 enum {
@@ -2761,6 +2763,15 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Microsoft", "Microsoft Wireless Mobile Mouse 4000", 0x045E, 0x07B2, 0x000C, 0x0001, 2,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_MS4000,
      TX_FEATURE, 0x26, 32, 0x21, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* Leadjoy (动感指尖) 天剑Pro / Xeno Pro, 2.4G via the R20 receiver.
+     * 4131:830A MI_03 is the controller's vendor collection (FF80:0001, 65B, RID 0).
+     * The official DLL's cmd=0x0E frame is ALSO a ~5 s periodic push, so TX_LISTEN
+     * needs zero writes. 4131:8008 is the R20 receiver: it stays online while the
+     * controller charges / is powered off, but pushes only identity frames, never 0x0E.
+     * Force the table name because the HID product string is the generic "Hid Gamepade". */
+    OCTANS_PROTO("Leadjoy", "Leadjoy Xeno Pro (TianJian Pro)", 0x4131, 0x830A, 0xFF80, 0x0001, 3,
+     OCTANS_DEV_GAMEPAD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LEADJOY_XENO,
+     TX_LISTEN, 0x00, 65, 0x00, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
 };
 
 const size_t g_protocols_count = sizeof(g_protocols) / sizeof(g_protocols[0]);
