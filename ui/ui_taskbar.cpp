@@ -63,6 +63,16 @@ struct TaskbarWidget {
     RECT cached_space_bar_rect = {};
     bool cached_space_vertical = false;
 
+    /* Stabilised span: the task-bar UIA inventory jitters by tens of pixels from
+     * poll to poll (clock/IME/tray refreshes), which used to re-place the capsule
+     * on every other probe. Only adopt a new span once it has been reported twice
+     * and moved further than the jitter margin. */
+    Span stable_space = {};
+    bool stable_space_valid = false;
+    Span pending_space = {};
+    bool pending_space_valid = false;
+    int pending_space_hits = 0;
+
     bool mouse_tracked = false;
     int hover_index = -1;
     int pressed_index = -1;
@@ -328,16 +338,28 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID) {
                 space = FindModernSpaceOnWorker(automation, bar, bar_rect, vertical);
             }
 
+            /* An empty span means the probe could not read the task-bar inventory
+             * (the shell context menu temporarily hides/offscreens the task-bar
+             * buttons). That is "no answer", not "no room": dropping the span here
+             * made the capsule SW_HIDE itself and fall back to the tray icon while
+             * the menu was open, then stay gone until a later probe happened to
+             * succeed. Publish it only when the probe really saw a free span. */
+            const bool usable = (space.end - space.first) > 0;
+
             bool post = false;
             AcquireSRWLockExclusive(&g_widget.probe_lock);
             g_widget.probe_in_flight = false;
             if (!g_widget.probe_stop && gen == g_widget.probe_req_gen) {
-                g_widget.probe_res_gen = gen;
-                g_widget.probe_res_space = space;
-                g_widget.probe_res_bar = bar;
-                g_widget.probe_res_bar_rect = bar_rect;
-                g_widget.probe_res_vertical = vertical;
-                g_widget.probe_res_valid = true;
+                if (usable) {
+                    g_widget.probe_res_gen = gen;
+                    g_widget.probe_res_space = space;
+                    g_widget.probe_res_bar = bar;
+                    g_widget.probe_res_bar_rect = bar_rect;
+                    g_widget.probe_res_vertical = vertical;
+                    g_widget.probe_res_valid = true;
+                } else {
+                    g_widget.probe_res_valid = false;
+                }
                 post = (host_hwnd != nullptr);
             }
             bool more = (!g_widget.probe_stop && g_widget.probe_pending);
@@ -949,6 +971,13 @@ static void RefreshWidget(bool notify_availability_change, bool trigger_probe) {
     }
 
     const Span space = g_widget.cached_space;
+    if (space.end <= space.first) {
+        /* A cached span with no width means the last probe could not read the
+         * task-bar inventory (e.g. the shell context menu is open and its items
+         * are temporarily offscreen). Keep the capsule as-is instead of hiding it
+         * and bouncing the icon back into the tray. */
+        return;
+    }
     const int gap = MulDiv(4, dpi, 96);
     const int cell = vertical ? cell_h : cell_w;
     size_t visible = FitCapsules(space, cell, gap, g_widget.count);
@@ -1197,6 +1226,45 @@ void OnTaskbarProbeDone() {
     ReleaseSRWLockExclusive(&g_widget.probe_lock);
 
     if (applied) {
+        /* De-jitter the span before it reaches the layout: a single noisy probe
+         * must not re-place the capsule (user sees it "move by itself" while the
+         * mouse sits still). A span is adopted when it lands within 16px of the
+         * stabilised one, or when the same distant span shows up twice. */
+        const Span incoming = g_widget.cached_space;
+        bool commit = false;
+        if (!g_widget.stable_space_valid) {
+            g_widget.stable_space = incoming;
+            g_widget.stable_space_valid = true;
+            g_widget.pending_space_valid = false;
+            g_widget.pending_space_hits = 0;
+            commit = true;
+        } else {
+            const LONG d_first = incoming.first - g_widget.stable_space.first;
+            const LONG d_end = incoming.end - g_widget.stable_space.end;
+            if (d_first > -16 && d_first < 16 && d_end > -16 && d_end < 16) {
+                g_widget.stable_space = incoming;
+                g_widget.pending_space_valid = false;
+                g_widget.pending_space_hits = 0;
+                commit = true;
+            } else if (g_widget.pending_space_valid &&
+                       incoming.first == g_widget.pending_space.first &&
+                       incoming.end == g_widget.pending_space.end) {
+                if (++g_widget.pending_space_hits >= 2) {
+                    g_widget.stable_space = incoming;
+                    g_widget.pending_space_valid = false;
+                    g_widget.pending_space_hits = 0;
+                    commit = true;
+                }
+            } else {
+                g_widget.pending_space = incoming;
+                g_widget.pending_space_valid = true;
+                g_widget.pending_space_hits = 1;
+            }
+        }
+        if (!commit) {
+            /* Hold the capsule at the stabilised spot and drop this jittered span. */
+            g_widget.cached_space = g_widget.stable_space;
+        }
         RefreshWidget(true, false);
     }
 }
