@@ -810,7 +810,52 @@ static BOOL CALLBACK FullscreenEnumProc(HWND hwnd, LPARAM lp) {
     return TRUE;
 }
 
+static bool CoversMonitor(const RECT &rect, const RECT &monitor) {
+    /* Small comfort margin for DWM frame noise; a true fullscreen app covers
+     * the whole monitor, anything smaller (maximised app with chrome, docked
+     * UI) does not. */
+    const LONG slack = 2;
+    return rect.left <= monitor.left + slack && rect.top <= monitor.top + slack &&
+           rect.right >= monitor.right - slack && rect.bottom >= monitor.bottom - slack;
+}
+
+/* True when `hwnd` looks like a fullscreen application: visible, covers the
+ * whole monitor, and is not one of the shell's own windows. */
+static bool IsFullscreenApplicationWindow(HWND hwnd, const RECT &monitor_rect) {
+    if (!hwnd || hwnd == GetShellWindow()) return false;
+    if (hwnd == g_widget.window || hwnd == g_widget.tip_window || hwnd == g_widget.tracked_bar) return false;
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId()) return false;
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((ex & WS_EX_TOOLWINDOW) || ((ex & WS_EX_LAYERED) && (ex & WS_EX_TRANSPARENT))) return false;
+    if (IsZoomed(hwnd) && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+        return false;
+    }
+    wchar_t cls[32] = {};
+    if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls))) {
+        if (wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"Progman") == 0 ||
+            wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+            wcscmp(cls, L"Xaml_WindowedPopupClass") == 0) {
+            return false;
+        }
+    }
+    RECT rect = {};
+    return GetWindowVisibleRect(hwnd, &rect) && CoversMonitor(rect, monitor_rect);
+}
+
 static bool IsMonitorCoveredByFullscreen(HWND bar, const RECT &monitor_rect) {
+    /* A visible (topmost) task bar is always above ordinary fullscreen windows,
+     * so the z-order test in FullscreenEnumProc below can never observe a
+     * fullscreen app while the bar is on screen. The foreground window is the
+     * authoritative signal instead: a fullscreen app owns the monitor and is
+     * focused, which is exactly the case where the capsule must go away. */
+    if (IsFullscreenApplicationWindow(GetForegroundWindow(), monitor_rect)) {
+        return true;
+    }
     FullscreenEnumCtx ctx = {};
     ctx.bar = bar;
     ctx.self = g_widget.window;
@@ -906,6 +951,25 @@ static void HideUnavailableWidget(bool prev_available, bool notify_availability_
 
 static void RefreshWidget(bool notify_availability_change, bool trigger_probe) {
     bool prev_available = g_widget.available;
+
+    /* Fullscreen apps own the monitor: take the capsule down before touching the
+     * layout at all. Redrawing while hidden is wasted work, and re-probing lets
+     * the task-bar layout change under us while the user cannot see the result;
+     * when the app leaves fullscreen the normal path redraws from a fresh probe.
+     * Checked first so a foreground game never gets the capsule drawn/poked on
+     * top of it. */
+    {
+        HWND fg = GetForegroundWindow();
+        if (g_widget.monitor_rect.right > g_widget.monitor_rect.left &&
+            IsFullscreenApplicationWindow(fg, g_widget.monitor_rect)) {
+            g_widget.hidden_by_fullscreen = true;
+            HideCapsuleTooltip();
+            if (!g_widget.window || !IsWindowVisible(g_widget.window)) return;
+            ShowWindow(g_widget.window, SW_HIDE);
+            return;
+        }
+    }
+
     MONITORINFOEXW monitor = {};
     HWND bar = FindSelectedTaskbar(monitor);
     RECT bar_rect = {};
