@@ -18,6 +18,7 @@ bool IsTaskbarBatteryAvailable();
 bool IsTaskbarBatteryActive();
 bool TaskbarGetAnchorPoint(POINT *out_pt);
 void OnTaskbarRefreshTimer();
+void OnTaskbarLayoutRefresh();
 void OnTaskbarProbeDone();
 void ShutdownTaskbarBattery();
 

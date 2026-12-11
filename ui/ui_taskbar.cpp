@@ -958,13 +958,34 @@ static void RefreshWidget(bool notify_availability_change, bool trigger_probe) {
     }
 
     LONG extent = static_cast<LONG>(visible) * (cell + gap) - gap;
+
+    /* Where does the capsule group end? By default it hugs the blank span the
+     * probe found. With a manual anchor from Settings it sits at a fixed spot
+     * on the bar instead, so tray icon churn (focus-mode banner, notification
+     * overflow, "show hidden icons" toggles) cannot shift it around. */
+    const UiState &st = GetState();
+    LONG anchor_end;
+    if (st.capsule_fixed_pos) {
+        const LONG bar_len = vertical ? (bar_rect.bottom - bar_rect.top)
+                                      : (bar_rect.right - bar_rect.left);
+        LONG travel = bar_len - extent - gap * 2;
+        if (travel < 0) travel = 0;
+        int pct = st.capsule_fixed_pct;
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        const LONG off = static_cast<LONG>(MulDiv(travel, pct, 100));
+        anchor_end = (vertical ? bar_rect.bottom : bar_rect.right) - gap - off;
+    } else {
+        anchor_end = space.end - gap;
+    }
+
     RECT bounds = {};
     if (vertical) {
         LONG x = bar_rect.left + (thickness - cell_w) / 2;
-        bounds = { x, space.end - gap - extent, x + cell_w, space.end - gap };
+        bounds = { x, anchor_end - extent, x + cell_w, anchor_end };
     } else {
         LONG y = bar_rect.top + (thickness - cell_h) / 2;
-        bounds = { space.end - gap - extent, y, space.end - gap, y + cell_h };
+        bounds = { anchor_end - extent, y, anchor_end, y + cell_h };
     }
 
     int icon_px = MulDiv(17, dpi, 96);
@@ -1177,6 +1198,14 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
 void OnTaskbarRefreshTimer() {
     if (!g_widget.window) return;
     RefreshWidget(true, true);
+}
+
+/* Lightweight relayout using the cached probe: used when the user drags the
+ * manual capsule position slider so the capsule follows immediately without
+ * kicking a fresh (expensive) task-bar probe on every mouse move. */
+void OnTaskbarLayoutRefresh() {
+    if (!g_widget.window) return;
+    RefreshWidget(true, false);
 }
 
 void OnTaskbarProbeDone() {

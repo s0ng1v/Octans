@@ -121,6 +121,10 @@ static void LoadUiConfig() {
     GetPrivateProfileStringW(L"UI", L"TaskbarDisplay", L"", g_state.taskbar_display, CCHDEVICENAME, ini);
     int raw_disp_mode = static_cast<int>(GetPrivateProfileIntW(L"UI", L"DisplayMode", -1, ini));
     g_state.display_mode = ResolveDisplayModeConfig(raw_disp_mode, g_state.taskbar_display[0] != L'\0');
+    g_state.capsule_fixed_pos = (GetPrivateProfileIntW(L"UI", L"CapsuleFixedPos", 0, ini) != 0);
+    g_state.capsule_fixed_pct = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleFixedPct", 0, ini));
+    if (g_state.capsule_fixed_pct < 0) g_state.capsule_fixed_pct = 0;
+    if (g_state.capsule_fixed_pct > 100) g_state.capsule_fixed_pct = 100;
     if (g_state.display_mode != DISPLAY_MODE_TRAY_ONLY && !g_state.taskbar_display[0]) {
         EnsureDefaultTaskbarDisplay(g_state.taskbar_display);
     }
@@ -343,6 +347,9 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"ThemeMode", buf, ini);
     _snwprintf(buf, 31, L"%d", static_cast<int>(g_state.display_mode));
     WritePrivateProfileStringW(L"UI", L"DisplayMode", buf, ini);
+    WritePrivateProfileStringW(L"UI", L"CapsuleFixedPos", g_state.capsule_fixed_pos ? L"1" : L"0", ini);
+    _snwprintf(buf, 31, L"%d", g_state.capsule_fixed_pct);
+    WritePrivateProfileStringW(L"UI", L"CapsuleFixedPct", buf, ini);
     WritePrivateProfileStringW(L"UI", L"TaskbarDisplay", g_state.taskbar_display, ini);
     WritePrivateProfileStringW(L"UI", L"Language", GetLanguageCode(g_state.language), ini);
     _snwprintf(buf, 31, L"%llu", static_cast<unsigned long long>(g_state.last_update_check_sec));
@@ -1336,6 +1343,16 @@ void ActionSetTaskbarDisplay(const wchar_t *display) {
     g_state.taskbar_display[CCHDEVICENAME - 1] = L'\0';
     SaveUiConfig();
     TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+}
+
+void ActionSetCapsuleFixedPos(bool enabled, int pct) {
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (g_state.capsule_fixed_pos == enabled && g_state.capsule_fixed_pct == pct) return;
+    g_state.capsule_fixed_pos = enabled;
+    g_state.capsule_fixed_pct = pct;
+    SaveUiConfig();
+    OnTaskbarLayoutRefresh();
 }
 
 void ActionSetLanguage(UiLanguage lang) {

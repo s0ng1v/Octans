@@ -334,6 +334,14 @@ struct UiState {
     int custom_panel_x = 0;
     int custom_panel_y = 0;
 
+    /* Manual taskbar capsule anchor (Settings > General).
+     * When enabled the capsule ignores the probed blank span and stays at a
+     * fixed spot on the task bar, so tray icon churn (focus-mode banner,
+     * notification overflow, hidden-icon toggles) cannot push it around.
+     * pct: 0 = flush to the end nearest the tray, 100 = the far end. */
+    bool capsule_fixed_pos = false;
+    int capsule_fixed_pct = 0;
+
     /* Lightweight daily background version check (read-only, user-toggleable) */
     bool auto_check_updates = false;
     uint64_t last_update_check_sec = 0;
@@ -445,6 +453,7 @@ void ActionToggleAutoCheckUpdates();
 void ActionSetThemeMode(ThemeMode mode);
 void ActionSetDisplayMode(BatteryDisplayMode mode);
 void ActionSetTaskbarDisplay(const wchar_t *display);
+void ActionSetCapsuleFixedPos(bool enabled, int pct);
 void ActionTaskbarLeftClick(int anchor_x, int anchor_y);
 void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id);
 void ActionTaskbarAvailabilityChanged();
