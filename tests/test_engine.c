@@ -10915,6 +10915,69 @@ static void test_monka_mk6075pro_24g(void) {
     dis[19] ^= 0xFFu;
     octans_reading_init(&r);
     ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(dis, sizeof(dis), 0, &r));
+
+    /* Passive 13 0A battery event frames (OemDrv.exe ServiceThread_3632 / live MK6075PRO) */
+    uint8_t ev_dis100[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x01,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x8C};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_event(ev_dis100, sizeof(ev_dis100), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t ev_dis99[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x63, 0x01,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x8B};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_event(ev_dis99, sizeof(ev_dis99), &r));
+    ASSERT_EQ_INT(99, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t ev_chg[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x10,
+                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9B};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_event(ev_chg, sizeof(ev_chg), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    uint8_t ev_full[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x11,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9C};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_event(ev_full, sizeof(ev_full), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Negative 13 0A battery event checks: bad checksum, invalid battery, wrong subtype/cmd */
+    ev_dis99[19] ^= 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_event(ev_dis99, sizeof(ev_dis99), &r));
+    ev_dis100[6] = 0u;
+    ev_dis100[19] = octans_crc_sum_range(ev_dis100, 0u, 18u);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_event(ev_dis100, sizeof(ev_dis100), &r));
+    ev_dis100[6] = 101u;
+    ev_dis100[19] = octans_crc_sum_range(ev_dis100, 0u, 18u);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_event(ev_dis100, sizeof(ev_dis100), &r));
+    ev_dis100[6] = 99u; ev_dis100[5] = 0x02u;
+    ev_dis100[19] = octans_crc_sum_range(ev_dis100, 0u, 18u);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_event(ev_dis100, sizeof(ev_dis100), &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_event(chg, sizeof(chg), &r));
+
+    /* Passive 13 0A online/sleep event frames (subtype 0x02) */
+    int connected = -1;
+    uint8_t ev_sleep[20] = {0x13, 0x0A, 0x01, 0x00, 0x02, 0x02, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x22};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_online_event(ev_sleep, sizeof(ev_sleep), &connected));
+    ASSERT_EQ_INT(0, connected);
+
+    uint8_t ev_wake[20] = {0x13, 0x0A, 0x01, 0x00, 0x02, 0x02, 0x01,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x23};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_online_event(ev_wake, sizeof(ev_wake), &connected));
+    ASSERT_EQ_INT(1, connected);
+
+    /* Negative 13 0A online event checks */
+    ev_wake[6] = 2u; ev_wake[19] = 0x24u;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_online_event(ev_wake, sizeof(ev_wake), &connected));
+    ev_sleep[19] ^= 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_online_event(ev_sleep, sizeof(ev_sleep), &connected));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_online_event(ev_chg, sizeof(ev_chg), &connected));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_online_event(chg, sizeof(chg), &connected));
 }
 
 /* Issue #143: EWEADN Smart875 shares 0C45:FEFE (2.4G) / 0C45:8006 (wired) with GANSS/AULA/LANGTU/

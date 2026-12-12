@@ -2148,6 +2148,20 @@ void octans_proto_build_mchose_by_wireless(uint8_t out20[20]) {
     out20[19] = octans_crc_sum_range(out20, 0u, 18u); /* 0x5E checksum */
 }
 
+static int decode_mchose_by_24g_power(uint8_t lvl, uint8_t flags, octans_proto_reading_t *out) {
+    if (lvl == 0u || lvl > 100u) return 0;
+    out->battery_percent = (int8_t)lvl;
+    out->is_estimated = 0;
+    /* Official AULA HUB / Bytech 2.4G spec: high nibble == 1 charging, low nibble == 1 full.
+     * Unplugged keyboards at 100% can still assert full (flags=0x01) with chg=0; require chg==1 for FULL. */
+    int chg = (((flags >> 4) & 0x0Fu) == 1u);
+    int full = ((flags & 0x0Fu) == 1u);
+    out->power_state = (chg && full && lvl >= 95u) ? OCTANS_PWR_FULL
+                     : (chg ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out) {
     if (!buf || !out) return 0;
     uint8_t lvl = 0;
@@ -2159,6 +2173,15 @@ int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, o
         lvl = buf[base + 7u];
         flags = buf[base + 8u];
         if ((flags & 0xECu) != 0u) return 0;
+        if (lvl == 0u || lvl > 100u) return 0;
+        out->battery_percent = (int8_t)lvl;
+        out->is_estimated = 0;
+        int hi = ((flags & 0xF0u) != 0u);
+        int lo = ((flags & 0x0Fu) != 0u);
+        out->power_state = ((hi || lo) && lvl >= 100u && lo) ? OCTANS_PWR_FULL
+                         : ((hi || lo) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
+        out->valid = 1;
+        return 1;
     } else {
         size_t base = (buf[0] == 0x13u && len >= 7u) ? 1u : 0u;
         if (base + 6u > len) return 0;
@@ -2175,24 +2198,40 @@ int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, o
         }
         lvl = buf[base + 4u];
         flags = buf[base + 5u];
+        return decode_mchose_by_24g_power(lvl, flags, out);
     }
-    if (lvl == 0u || lvl > 100u) return 0;
-    out->battery_percent = (int8_t)lvl;
-    out->is_estimated = 0;
-    if (is_wired) {
-        int hi = ((flags & 0xF0u) != 0u);
-        int lo = ((flags & 0x0Fu) != 0u);
-        out->power_state = ((hi || lo) && lvl >= 100u && lo) ? OCTANS_PWR_FULL
-                         : ((hi || lo) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
-    } else {
-        /* Official AULA HUB / Bytech 2.4G spec: high nibble == 1 charging, low nibble == 1 full.
-         * Unplugged keyboards at 100% can still assert full (flags=0x01) with chg=0; require chg==1 for FULL. */
-        int chg = (((flags >> 4) & 0x0Fu) == 1u);
-        int full = ((flags & 0x0Fu) == 1u);
-        out->power_state = (chg && full && lvl >= 95u) ? OCTANS_PWR_FULL
-                         : (chg ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
+}
+
+int octans_proto_parse_mchose_by_event(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out) return 0;
+    size_t base = (buf[0] == 0x13u && len >= 8u) ? 1u : 0u;
+    if (base + 7u > len) return 0;
+    uint8_t dlen = (uint8_t)(buf[base + 3u] & 0x0Fu);
+    if (buf[base] != 0x0Au || buf[base + 1u] != 0x01u || buf[base + 2u] != 0x00u ||
+        dlen < 3u || dlen > 14u || buf[base + 4u] != 0x05u) {
+        return 0;
     }
-    out->valid = 1;
+    if (base == 1u && len >= 20u && buf[19] != 0u &&
+        buf[19] != octans_crc_sum_range(buf, 0u, 18u)) {
+        return 0;
+    }
+    return decode_mchose_by_24g_power(buf[base + 5u], buf[base + 6u], out);
+}
+
+int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, int *out_connected) {
+    if (!buf || !out_connected) return 0;
+    size_t base = (buf[0] == 0x13u && len >= 7u) ? 1u : 0u;
+    if (base + 6u > len) return 0;
+    uint8_t dlen = (uint8_t)(buf[base + 3u] & 0x0Fu);
+    if (buf[base] != 0x0Au || buf[base + 1u] != 0x01u || buf[base + 2u] != 0x00u ||
+        dlen < 2u || dlen > 14u || buf[base + 4u] != 0x02u || buf[base + 5u] > 1u) {
+        return 0;
+    }
+    if (base == 1u && len >= 20u && buf[19] != 0u &&
+        buf[19] != octans_crc_sum_range(buf, 0u, 18u)) {
+        return 0;
+    }
+    *out_connected = (buf[base + 5u] != 0u) ? 1 : 0;
     return 1;
 }
 
@@ -7822,6 +7861,128 @@ int octans_proto_poll_bytech_w8k(const proto_entry_t *e,
             apply_fresh_reading_battery(latest, &fresh);
             updated = 1;
         }
+    }
+    latest->cached_reading = updated ? 0u : 1u;
+    return latest->valid ? 1 : 0;
+}
+
+static int by_fa09_active_query(octans_hid_dev_t *dev,
+                                const octans_hid_info_t *info,
+                                octans_proto_reading_t *out) {
+    uint8_t by_cmds[2][20];
+    uint8_t resp[64];
+    size_t ncmds = 0u;
+    octans_proto_build_mchose_by_wireless(by_cmds[ncmds++]);
+    if (wstr_contains_ascii_nocase(info->product, "LEOBOG")) {
+        octans_proto_build_leobog_20b(by_cmds[ncmds++]);
+    }
+    const int cx_interrupt_only = octans_proto_cx_fa09_uses_interrupt_write(info);
+    for (size_t ci = 0; ci < ncmds; ++ci) {
+        int sent = cx_interrupt_only
+            ? octans_hid_write_output_intr_timed(dev, by_cmds[ci], 20u, 500u)
+            : hid_write_intr_or_out(dev, by_cmds[ci], 20u);
+        if (sent == 0) {
+            for (int a = 0; a < 5; ++a) {
+                int n = octans_hid_read_input(dev, resp, sizeof(resp), 200u);
+                if (n < 0) return 0;
+                if (n == 0) break;
+                if (n >= 7 &&
+                    (octans_proto_parse_mchose_by(resp, (size_t)n, 0, out) ||
+                     octans_proto_parse_mchose_by_event(resp, (size_t)n, out))) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int octans_proto_poll_by_fa09(const proto_entry_t *e,
+                              const octans_hid_info_t *info,
+                              octans_hid_dev_t *dev,
+                              octans_proto_reading_t *latest,
+                              int *initialized,
+                              int manual) {
+    if (!e || !info || !dev || !latest || !initialized) return 0;
+    int was_closed = !dev->can_read;
+    if (was_closed || (manual && !dev->can_write)) {
+        if (!was_closed) octans_hid_close(dev);
+        if (octans_hid_open(info->path, 1, 1, dev) < 0 || !dev->can_read ||
+            dev->output_len < 20u || dev->output_len > 32u) {
+            octans_hid_close(dev);
+            return 0;
+        }
+        if (was_closed) *initialized = 0;
+    }
+    if (!*initialized) {
+        init_reading_from_entry(e, info, latest);
+    }
+    latest->drop_when_missing = 1;
+
+    octans_proto_reading_t fresh;
+    octans_reading_init(&fresh);
+    if (!*initialized || manual) {
+        int updated = 0;
+        if (dev->can_write) {
+            octans_hid_drain(dev, 8);
+            if (by_fa09_active_query(dev, info, &fresh)) {
+                apply_fresh_reading_battery(latest, &fresh);
+                latest->cached_reading = 0u;
+                updated = 1;
+            }
+        }
+        if (!updated && latest->valid) {
+            latest->cached_reading = 1u;
+            if (manual) latest->power_state = OCTANS_PWR_SLEEPING;
+        }
+        *initialized = 1;
+        return latest->valid ? 1 : 0;
+    }
+
+    /* Background tick: passive-listen 13 0A events with zero unsolicited writes so
+     * keyboards can enter their hardware sleep timer undisturbed (matching OemDrv.exe). */
+    uint8_t resp[64];
+    int updated = 0;
+    int woke_needs_query = 0;
+    int got_batt_push = 0;
+    for (int rd = 0; rd < 16; ++rd) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 5u);
+        if (n < 0) {
+            octans_hid_close(dev);
+            *initialized = 0;
+            latest->valid = 0;
+            return 0;
+        }
+        if (n == 0) break;
+
+        int connected = 0;
+        if (octans_proto_parse_mchose_by_online_event(resp, (size_t)n, &connected)) {
+            if (!connected) {
+                if (latest->valid && latest->power_state != OCTANS_PWR_SLEEPING) {
+                    latest->power_state = OCTANS_PWR_SLEEPING;
+                    updated = 1;
+                }
+            } else {
+                if (latest->valid && latest->power_state == OCTANS_PWR_SLEEPING) {
+                    latest->power_state = OCTANS_PWR_DISCHARGING;
+                    updated = 1;
+                }
+                woke_needs_query = 1;
+            }
+            continue;
+        }
+
+        if (octans_proto_parse_mchose_by_event(resp, (size_t)n, &fresh) ||
+            octans_proto_parse_mchose_by(resp, (size_t)n, 0, &fresh)) {
+            apply_fresh_reading_battery(latest, &fresh);
+            updated = 1;
+            got_batt_push = 1;
+        }
+    }
+    if (woke_needs_query && !got_batt_push && dev->can_write &&
+        by_fa09_active_query(dev, info, &fresh)) {
+        apply_fresh_reading_battery(latest, &fresh);
+        updated = 1;
     }
     latest->cached_reading = updated ? 0u : 1u;
     return latest->valid ? 1 : 0;
