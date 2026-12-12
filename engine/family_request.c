@@ -4820,6 +4820,90 @@ int octans_proto_parse_aula_sc580(const uint8_t *buf, size_t len, octans_proto_r
     return 1;
 }
 
+/* LEOBOG LB-M1Pro: same 0x0F/0x30 CBMouse envelope as the SC580, but the vendor
+ * app queries sub-command 0x10 and the payload sits at [18] (battery) / [19]
+ * (charge). The model tag "M536" after byte 7 is firmware-specific and must not
+ * be validated, otherwise the next revision stops parsing. */
+int octans_proto_parse_lbm1pro(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 20u) return 0;
+    if (buf[0] != 0x0Fu || buf[2] != 0x30u) return 0;
+    if (buf[3] == 0x02u) {
+        out->offline = 1;
+        out->power_state = OCTANS_PWR_OFFLINE;
+        return 1;
+    }
+    if (buf[3] != 0x00u) return 0; /* 0x01 = busy */
+    uint8_t pct = buf[18];
+    if (pct == 0u || pct > 100u) return 0;
+    out->battery_percent = (int8_t)pct;
+    out->power_state = buf[19] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
+/* The dongle keeps answering with a byte-identical cache once the mouse drops into
+ * its idle sleep and the payload carries no sleep flag ([3] stays 0x00). A live
+ * frame never repeats byte-for-byte — the session byte [21] flips between reads —
+ * so a frozen frame means "no fresh sample", not "powered off": only report sleep
+ * after a long freeze, since the short idle of an awake mouse freezes the same. */
+#define LBM1PRO_CACHE_SLOTS 8
+#define LBM1PRO_SLEEP_AFTER_MS 90000u
+
+typedef struct {
+    wchar_t path[512];
+    uint8_t last[33];
+    uint64_t last_change_ms;
+    unsigned char seen;
+} lbm1pro_cache_slot_t;
+
+static lbm1pro_cache_slot_t g_lbm1pro_cache[LBM1PRO_CACHE_SLOTS];
+
+void octans_proto_lbm1pro_cache_reset(void) {
+    memset(g_lbm1pro_cache, 0, sizeof(g_lbm1pro_cache));
+}
+
+int octans_proto_lbm1pro_is_cached_at(const wchar_t *path, const uint8_t *frame, size_t len,
+                                      uint64_t now_ms, octans_proto_reading_t *out) {
+    if (!path || !frame || !out || !path[0] || len < 33u) return 0;
+    lbm1pro_cache_slot_t *slot = NULL;
+    for (size_t i = 0; i < LBM1PRO_CACHE_SLOTS; ++i) {
+        if (g_lbm1pro_cache[i].path[0] && wcscmp(g_lbm1pro_cache[i].path, path) == 0) {
+            slot = &g_lbm1pro_cache[i];
+            break;
+        }
+    }
+    if (!slot) {
+        for (size_t i = 0; i < LBM1PRO_CACHE_SLOTS; ++i) {
+            if (!g_lbm1pro_cache[i].path[0]) {
+                slot = &g_lbm1pro_cache[i];
+                break;
+            }
+        }
+    }
+    if (!slot) slot = &g_lbm1pro_cache[0];
+    if (!slot->path[0]) {
+        wcsncpy(slot->path, path, 511);
+        slot->path[511] = L'\0';
+    }
+    if (!slot->seen || memcmp(slot->last, frame, 33u) != 0) {
+        memcpy(slot->last, frame, 33u);
+        slot->last_change_ms = now_ms;
+        slot->seen = 1;
+        return 0;
+    }
+    if (now_ms - slot->last_change_ms < LBM1PRO_SLEEP_AFTER_MS) return 0;
+    /* Keep the last percentage: it is the last reading the dongle synced, and the
+     * UI marks a sleeping card instead of passing it off as current. */
+    out->asleep = 1;
+    out->power_state = OCTANS_PWR_SLEEPING;
+    return 1;
+}
+
+int octans_proto_lbm1pro_is_cached(const wchar_t *path, const uint8_t *frame, size_t len,
+                                   octans_proto_reading_t *out) {
+    return octans_proto_lbm1pro_is_cached_at(path, frame, len, (uint64_t)GetTickCount64(), out);
+}
+
 /* ---- Exact-receiver vendor status readers ----
  * Pure builders/parsers for one-shot, read-only vendor status exchanges. Every
  * parser validates the reply tag, the length and the value range before it
@@ -10480,6 +10564,24 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     Sleep(a == 0 ? 20u : 100u);
                     int n = octans_hid_get_feature(&dev, 0x0Fu, resp, flen);
                     if (n >= 16 && octans_proto_parse_aula_sc580(resp, (size_t)n, out)) ok = 1;
+                    else if (n >= 4 && resp[0] == 0x0Fu && resp[3] != 0x01u) break;
+                }
+            }
+        } else if (e->variant == VAR_INDEP_LBM1PRO && dev.feature_len >= 33u) {
+            size_t flen = (dev.feature_len <= sizeof(req)) ? dev.feature_len : 33u;
+            memset(req, 0, flen);
+            req[0] = 0x0Fu;
+            req[2] = 0x30u; /* CDevDM::GetPower */
+            req[4] = 0x10u; /* sub-command the vendor app sends */
+            req[5] = 0x01u;
+            if (octans_hid_set_feature(&dev, req, flen) == 0) {
+                for (int a = 0; a < 4 && !ok; ++a) {
+                    Sleep(a == 0 ? 20u : 100u);
+                    int n = octans_hid_get_feature(&dev, 0x0Fu, resp, flen);
+                    if (n >= 20 && octans_proto_parse_lbm1pro(resp, (size_t)n, out)) {
+                        ok = 1;
+                        octans_proto_lbm1pro_is_cached(info->path, resp, (size_t)n, out);
+                    }
                     else if (n >= 4 && resp[0] == 0x0Fu && resp[3] != 0x01u) break;
                 }
             }

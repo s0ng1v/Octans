@@ -364,6 +364,13 @@ int octans_proto_parse_vgn_siren_v2(const uint8_t *buf, size_t len, int is_wired
 int octans_proto_parse_vgn_king(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_vgn_ldms(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_aula_sc580(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_lbm1pro(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+/* Path-keyed freeze detector for the LB-M1Pro dongle cache; 1 = the reply stopped changing. */
+int octans_proto_lbm1pro_is_cached(const wchar_t *path, const uint8_t *frame, size_t len,
+                                   octans_proto_reading_t *out);
+int octans_proto_lbm1pro_is_cached_at(const wchar_t *path, const uint8_t *frame, size_t len,
+                                      uint64_t now_ms, octans_proto_reading_t *out);
+void octans_proto_lbm1pro_cache_reset(void);
 
 int octans_proto_parse_indep(const uint8_t *buf,
                              size_t len,
