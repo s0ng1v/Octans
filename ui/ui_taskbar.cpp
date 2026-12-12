@@ -767,43 +767,58 @@ static bool IsWindowAbove(HWND top, HWND bottom) {
     return false;
 }
 
-static BOOL CALLBACK FullscreenEnumProc(HWND hwnd, LPARAM lp) {
-    auto *ctx = reinterpret_cast<FullscreenEnumCtx *>(lp);
-    if (!hwnd || hwnd == ctx->bar || hwnd == ctx->self || hwnd == ctx->tip || hwnd == GetShellWindow()) {
-        return TRUE;
+static constexpr bool CoversMonitorRect(const RECT &rect, const RECT &monitor) {
+    /* Two physical pixels of slack absorb DWM/DPI rounding while still
+     * rejecting work-area-sized maximized windows. */
+    const LONG slack = 2;
+    return rect.left <= monitor.left + slack &&
+           rect.top <= monitor.top + slack &&
+           rect.right >= monitor.right - slack &&
+           rect.bottom >= monitor.bottom - slack;
+}
+
+static_assert(CoversMonitorRect({-1918, 2, -2, 1078}, {-1920, 0, 0, 1080}));
+static_assert(!CoversMonitorRect({-1920, 0, 0, 1080}, {0, 0, 1920, 1080}));
+static_assert(!CoversMonitorRect({0, 0, 1920, 1032}, {0, 0, 1920, 1080}));
+
+static bool IsFullscreenCandidate(HWND hwnd, const FullscreenEnumCtx &ctx, bool require_above_bar) {
+    if (!hwnd || hwnd == ctx.bar || hwnd == ctx.self || hwnd == ctx.tip ||
+        hwnd == GetShellWindow()) {
+        return false;
     }
-    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
-        return TRUE;
-    }
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == ctx->own_pid) {
-        return TRUE;
-    }
+    if (pid == ctx.own_pid) return false;
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if ((ex & WS_EX_TOOLWINDOW) || ((ex & WS_EX_LAYERED) && (ex & WS_EX_TRANSPARENT))) {
-        return TRUE;
+        return false;
     }
     if (IsZoomed(hwnd) && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) {
-        return TRUE;
+        return false;
     }
     DWORD cloaked = 0;
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
-        return TRUE;
+        return false;
     }
     wchar_t cls[32] = {};
     if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls))) {
         if (wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"Progman") == 0 ||
             wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
-            return TRUE;
+            return false;
         }
     }
     RECT rect = {};
-    RECT intersection = {};
-    if (GetWindowVisibleRect(hwnd, &rect) &&
-        IntersectRect(&intersection, &rect, &ctx->monitor_rect) &&
-        EqualRect(&intersection, &ctx->monitor_rect) &&
-        IsWindowAbove(hwnd, ctx->bar)) {
+    if (!GetWindowVisibleRect(hwnd, &rect) || !CoversMonitorRect(rect, ctx.monitor_rect)) {
+        return false;
+    }
+    if (require_above_bar && !IsWindowAbove(hwnd, ctx.bar)) return false;
+    return true;
+}
+
+static BOOL CALLBACK FullscreenEnumProc(HWND hwnd, LPARAM lp) {
+    auto *ctx = reinterpret_cast<FullscreenEnumCtx *>(lp);
+    if (IsFullscreenCandidate(hwnd, *ctx, true)) {
         ctx->covered = true;
         return FALSE;
     }
@@ -818,6 +833,23 @@ static bool IsMonitorCoveredByFullscreen(HWND bar, const RECT &monitor_rect) {
     ctx.own_pid = GetCurrentProcessId();
     ctx.monitor_rect = monitor_rect;
     ctx.covered = false;
+
+    /* A fullscreen app does not have to sit above the topmost taskbar in
+     * z-order. Check the foreground window and the window actually visible
+     * at the monitor centre without that requirement. */
+    HWND foreground = GetAncestor(GetForegroundWindow(), GA_ROOT);
+    if (IsFullscreenCandidate(foreground, ctx, false)) {
+        return true;
+    }
+    POINT center = {
+        (monitor_rect.left + monitor_rect.right) / 2,
+        (monitor_rect.top + monitor_rect.bottom) / 2
+    };
+    HWND top = GetAncestor(WindowFromPoint(center), GA_ROOT);
+    if (IsFullscreenCandidate(top, ctx, false)) {
+        return true;
+    }
+
     EnumWindows(FullscreenEnumProc, reinterpret_cast<LPARAM>(&ctx));
     return ctx.covered;
 }
@@ -855,6 +887,24 @@ static bool EnsureAboveTaskbar(HWND bar) {
     return IsWindowVisible(g_widget.window) != FALSE;
 }
 
+static void RefreshWidget(bool notify_availability_change, bool trigger_probe);
+
+static void HideForFullscreen() {
+    if (g_widget.hidden_by_fullscreen) return;
+    g_widget.hidden_by_fullscreen = true;
+    /* A probe started before entry can complete after exit. Discard its
+     * generation so it cannot replace the last usable non-fullscreen span. */
+    AcquireSRWLockExclusive(&g_widget.probe_lock);
+    ++g_widget.probe_req_gen;
+    g_widget.probe_pending = false;
+    g_widget.probe_res_valid = false;
+    ReleaseSRWLockExclusive(&g_widget.probe_lock);
+    KillTimer(g_widget.window, kTimerTooltip);
+    g_widget.hover_index = -1;
+    HideCapsuleTooltip();
+    if (IsWindowVisible(g_widget.window)) ShowWindow(g_widget.window, SW_HIDE);
+}
+
 static void CALLBACK TaskbarWinEventProc(
     HWINEVENTHOOK,
     DWORD event,
@@ -864,18 +914,13 @@ static void CALLBACK TaskbarWinEventProc(
     DWORD,
     DWORD
 ) {
-    if (!g_widget.window || !g_widget.tracked_bar || !g_widget.has_layout) return;
+    if (!g_widget.window || !g_widget.tracked_bar) return;
     if (event == EVENT_SYSTEM_FOREGROUND) {
-        bool fs = IsMonitorCoveredByFullscreen(g_widget.tracked_bar, g_widget.monitor_rect);
-        if (fs != g_widget.hidden_by_fullscreen) {
-            g_widget.hidden_by_fullscreen = fs;
-            if (fs) {
-                HideCapsuleTooltip();
-                ShowWindow(g_widget.window, SW_HIDE);
-            } else {
-                EnsureAboveTaskbar(g_widget.tracked_bar);
-            }
-        } else if (!fs) {
+        if (g_widget.hidden_by_fullscreen) {
+            RefreshWidget(true, true);
+        } else if (IsMonitorCoveredByFullscreen(g_widget.tracked_bar, g_widget.monitor_rect)) {
+            HideForFullscreen();
+        } else if (g_widget.has_layout) {
             EnsureAboveTaskbar(g_widget.tracked_bar);
         }
     }
@@ -908,6 +953,20 @@ static void RefreshWidget(bool notify_availability_change, bool trigger_probe) {
     bool prev_available = g_widget.available;
     MONITORINFOEXW monitor = {};
     HWND bar = FindSelectedTaskbar(monitor);
+    /* Freeze the last usable layout before probing a transient shell span.
+     * A hidden or displaced taskbar during fullscreen is not a lost monitor. */
+    if (bar && IsMonitorCoveredByFullscreen(bar, monitor.rcMonitor)) {
+        EnsureBarHooks(bar);
+        g_widget.monitor_rect = monitor.rcMonitor;
+        HideForFullscreen();
+        return;
+    }
+    if (g_widget.hidden_by_fullscreen) {
+        /* Restore cached geometry immediately. Let the next regular tick
+         * sample the settled shell unless the display geometry changed. */
+        trigger_probe = false;
+        g_widget.hidden_by_fullscreen = false;
+    }
     RECT bar_rect = {};
     if (!bar || !IsWindowVisible(bar) || !GetWindowRect(bar, &bar_rect) ||
         !IntersectRect(&bar_rect, &bar_rect, &monitor.rcMonitor)) {
@@ -993,22 +1052,14 @@ static void RefreshWidget(bool notify_availability_change, bool trigger_probe) {
         HideCapsuleTooltip();
     }
 
-    bool fs = IsMonitorCoveredByFullscreen(bar, monitor.rcMonitor);
-    g_widget.hidden_by_fullscreen = fs;
-    if (fs) {
-        HideCapsuleTooltip();
-        ShowWindow(g_widget.window, SW_HIDE);
-        g_widget.available = true;
-    } else {
-        if (!EnsureAboveTaskbar(bar)) {
-            HideUnavailableWidget(prev_available, notify_availability_change);
-            return;
-        }
-        g_widget.available = true;
-        if (g_widget.tip_visible && g_widget.tip_index >= 0 &&
-            static_cast<size_t>(g_widget.tip_index) < g_widget.visible && layout_changed) {
-            ShowCapsuleTooltip(g_widget.tip_index);
-        }
+    if (!EnsureAboveTaskbar(bar)) {
+        HideUnavailableWidget(prev_available, notify_availability_change);
+        return;
+    }
+    g_widget.available = true;
+    if (g_widget.tip_visible && g_widget.tip_index >= 0 &&
+        static_cast<size_t>(g_widget.tip_index) < g_widget.visible && layout_changed) {
+        ShowCapsuleTooltip(g_widget.tip_index);
     }
 
     if (notify_availability_change && prev_available != g_widget.available) {
@@ -1017,7 +1068,7 @@ static void RefreshWidget(bool notify_availability_change, bool trigger_probe) {
 }
 
 static void RedrawWidgetNow() {
-    if (!g_widget.window || !g_widget.has_layout || !g_widget.visible) return;
+    if (!g_widget.window || !g_widget.has_layout || !g_widget.visible || g_widget.hidden_by_fullscreen) return;
     DrawWidget(g_widget.bounds, g_widget.cell_w, g_widget.cell_h, g_widget.gap,
                g_widget.icon_px, g_widget.visible, g_widget.dpi, g_widget.vertical);
     g_widget.dirty = false;

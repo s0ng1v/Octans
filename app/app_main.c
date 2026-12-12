@@ -22,12 +22,13 @@
 
 #include "octans_core.h"
 #include "octans_ui_api.h"
+#include "../engine/poll_schedule.h"
 
 #define TIMER_HOTPLUG_DEBOUNCE 1
 #define TIMER_RESUME_DEBOUNCE  2
 #define TIMER_SMOKE_EXIT       3
 
-enum { RESCAN_BACKGROUND = 1, RESCAN_MANUAL = 2 };
+enum { RESCAN_BACKGROUND = 1, RESCAN_MANUAL = 2, RESCAN_UI = 4 };
 
 typedef struct pending_alias_cmd {
     char id[64];
@@ -45,6 +46,7 @@ typedef struct octans_app {
 
     HANDLE wake_event;
     HANDLE worker_thread;
+    octans_poll_schedule_t poll_sched;
     volatile LONG quit_flag;
     volatile LONG rescan_requests;
     volatile LONG want_reload_rules;
@@ -118,6 +120,16 @@ static void get_config_ini_path(wchar_t dir_out[MAX_PATH], wchar_t ini_out[MAX_P
     }
 }
 
+static uint32_t get_configured_poll_interval_ms(void) {
+    wchar_t dir[MAX_PATH] = {};
+    wchar_t ini[MAX_PATH] = {};
+    get_config_ini_path(dir, ini);
+    int seconds = (int)GetPrivateProfileIntW(L"General", L"PollIntervalSeconds", 15, ini);
+    if (seconds < 15) seconds = 15;
+    if (seconds > 300) seconds = 300;
+    return octans_normalize_poll_interval_ms((uint32_t)seconds * 1000u);
+}
+
 static void init_default_autostart(octans_app_t *app) {
     if (!app || app->smoke_ms > 0) return;
 
@@ -151,7 +163,7 @@ static void ui_op_request_refresh(void *ctx) {
 }
 
 static void ui_op_request_background_refresh(void *ctx) {
-    request_rescan((octans_app_t *)ctx, RESCAN_BACKGROUND);
+    request_rescan((octans_app_t *)ctx, RESCAN_UI);
 }
 
 static int ui_op_set_pinned_device(void *ctx, const char *device_id) {
@@ -285,7 +297,7 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
     octans_engine_poll_background(app->eng, 1);
 
     /* If the cold scan found nothing at all, one automatic retry is cheaper
-     * than making the user press refresh. The regular 15 s poll handles the
+     * than making the user press refresh. The regular poll handles the
      * case where only one of several devices was late. */
     if (app->smoke_ms == 0) {
         octans_device_view_t views[OCTANS_MAX_DEVICES];
@@ -297,10 +309,10 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
         }
     }
 
-    uint64_t next_poll_ms = GetTickCount64() + 15000u;
+    octans_poll_schedule_init(&app->poll_sched, GetTickCount64(), app->poll_sched.interval_ms);
     while (!InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
         const uint64_t now_ms = GetTickCount64();
-        const DWORD normal_wait_ms = now_ms < next_poll_ms ? (DWORD)(next_poll_ms - now_ms) : 0u;
+        const DWORD normal_wait_ms = octans_poll_schedule_wait_ms(&app->poll_sched, now_ms);
         const DWORD wait_ms = octans_engine_barracuda_wait(app->eng, normal_wait_ms);
         const DWORD wait_rc = WaitForSingleObject(app->wake_event, wait_ms);
         if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
@@ -313,13 +325,22 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
             octans_engine_reload_rules(app->eng);
         }
         LONG requests = InterlockedExchange(&app->rescan_requests, 0);
-        if (GetTickCount64() >= next_poll_ms || requests || reload) {
+        if (requests || GetTickCount64() >= app->poll_sched.next_poll_ms) {
+            uint32_t interval_ms = get_configured_poll_interval_ms();
+            if (octans_poll_schedule_set_interval(&app->poll_sched, GetTickCount64(), interval_ms)) {
+                octans_engine_set_poll_interval_ms(app->eng, interval_ms);
+                /* Saving the interval wakes this thread to reschedule only.
+                 * Never consume a simultaneous hotplug or manual request. */
+                requests &= ~RESCAN_UI;
+            }
+        }
+        if (GetTickCount64() >= app->poll_sched.next_poll_ms || requests || reload) {
             if (requests & RESCAN_MANUAL) {
                 octans_engine_poll(app->eng, 1);
             } else {
                 octans_engine_poll_background(app->eng, requests || reload);
             }
-            next_poll_ms = GetTickCount64() + 15000u;
+            octans_poll_schedule_mark_polled(&app->poll_sched, GetTickCount64());
         } else if (wait_rc == WAIT_TIMEOUT) {
             octans_engine_service_barracuda(app->eng);
         }
@@ -417,7 +438,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
 
     octans_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.poll_interval_ms = 15000u;
+    cfg.poll_interval_ms = get_configured_poll_interval_ms();
+    octans_poll_schedule_init(&g_app.poll_sched, GetTickCount64(), cfg.poll_interval_ms);
     cfg.passive_listen_ms = 250u;
     cfg.debug_log = 0;
     cfg.ui_notify = octans_ui_on_devices_changed;

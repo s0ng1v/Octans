@@ -17,6 +17,7 @@
 #include "../engine/merge.h"
 #include "../engine/user_rules.h"
 #include "../engine/broad_scan.h"
+#include "../engine/poll_schedule.h"
 
 static int g_tests_run = 0;
 static int g_tests_failed = 0;
@@ -904,6 +905,37 @@ static void test_merge_json_and_abi(void) {
 
     ASSERT_EQ_INT(2, OCTANS_UI_API_VERSION);
     ASSERT_TRUE(sizeof(octans_device_view_t) > 100);
+}
+
+static void test_poll_interval_config(void) {
+    ASSERT_EQ_INT((int)OCTANS_MIN_POLL_INTERVAL_MS, (int)octans_normalize_poll_interval_ms(0u));
+    ASSERT_EQ_INT((int)OCTANS_MIN_POLL_INTERVAL_MS, (int)octans_normalize_poll_interval_ms(1000u));
+    ASSERT_EQ_INT(30000, (int)octans_normalize_poll_interval_ms(30000u));
+    ASSERT_EQ_INT((int)OCTANS_MAX_POLL_INTERVAL_MS,
+                  (int)octans_normalize_poll_interval_ms(OCTANS_MAX_POLL_INTERVAL_MS + 1u));
+    ASSERT_EQ_INT(OCTANS_ERR_INVALID_ARG, octans_engine_set_poll_interval_ms(NULL, 30000u));
+
+    octans_engine_t *eng = octans_engine_create(NULL);
+    ASSERT_TRUE(eng != NULL);
+    ASSERT_EQ_INT(OCTANS_OK, octans_engine_set_poll_interval_ms(eng, 60000u));
+    octans_engine_destroy(eng);
+
+    octans_poll_schedule_t sched;
+    octans_poll_schedule_init(&sched, 1000u, 15000u);
+    ASSERT_EQ_INT(16000, (int)sched.next_poll_ms);
+    ASSERT_EQ_INT(15000, (int)sched.interval_ms);
+    ASSERT_EQ_INT(5000, (int)octans_poll_schedule_wait_ms(&sched, 11000u));
+    ASSERT_EQ_INT(0, octans_poll_schedule_set_interval(&sched, 12000u, 15000u));
+    ASSERT_EQ_INT(16000, (int)sched.next_poll_ms);
+    ASSERT_EQ_INT(1, octans_poll_schedule_set_interval(&sched, 12000u, 30000u));
+    ASSERT_EQ_INT(42000, (int)sched.next_poll_ms);
+    ASSERT_EQ_INT(30000, (int)octans_poll_schedule_wait_ms(&sched, 12000u));
+    ASSERT_EQ_INT(1, octans_poll_schedule_set_interval(&sched, 12000u, 1000u));
+    ASSERT_EQ_INT(OCTANS_MIN_POLL_INTERVAL_MS, (int)sched.interval_ms);
+    ASSERT_EQ_INT(12000 + OCTANS_MIN_POLL_INTERVAL_MS, (int)sched.next_poll_ms);
+    octans_poll_schedule_mark_polled(&sched, 45000u);
+    ASSERT_EQ_INT(45000 + OCTANS_MIN_POLL_INTERVAL_MS, (int)sched.next_poll_ms);
+    ASSERT_EQ_INT(0, (int)octans_poll_schedule_wait_ms(&sched, 60000u));
 }
 
 static void test_user_rules_and_broad(void) {
@@ -4482,6 +4514,129 @@ static void test_v1223_dareu_a955(void) {
     ASSERT_EQ_INT(82, r.battery_percent);
 }
 
+static void test_incott_low_power_collections(void) {
+    octans_hid_info_t info = {0};
+    info.vid = 0x093Au;
+    info.input_len = 33u;
+    info.feature_len = 9u;
+    wcscpy(info.product, L"INCOTT G24");
+    const uint16_t products[] = {0x522Cu, 0x622Cu};
+    const uint16_t pages[] = {0xFF05u, 0xFF00u};
+
+    for (size_t i = 0; i < sizeof(products) / sizeof(products[0]); ++i) {
+        info.pid = products[i];
+        ASSERT_TRUE(octans_proto_is_incott_mouse(&info));
+        for (size_t j = 0; j < sizeof(pages) / sizeof(pages[0]); ++j) {
+            info.usage_page = pages[j];
+            int listeners = 0, features = 0;
+            for (size_t p = 0; p < g_protocols_count; ++p) {
+                const proto_entry_t *e = &g_protocols[p];
+                if (!octans_proto_matches_iface(e, &info)) continue;
+                if (e->variant == VAR_INDEP_INCOTT_09) {
+                    ++features;
+                    ASSERT_EQ_INT(TX_FEATURE, e->tx);
+                    ASSERT_EQ_INT(i ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G, e->conn);
+                    continue;
+                }
+                ++listeners;
+                ASSERT_EQ_INT(VAR_INDEP_AULA_SC900, e->variant);
+                ASSERT_EQ_INT(TX_LISTEN, e->tx);
+                ASSERT_TRUE(e->flags & PROTO_F_PASSIVE_ONLY);
+                ASSERT_EQ_INT(i ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G, e->conn);
+            }
+            ASSERT_EQ_INT(i ? 0 : 1, listeners);
+            ASSERT_EQ_INT(1, features);
+            info.input_len = 0;
+            ASSERT_EQ_INT(VAR_INDEP_INCOTT_09, first_matching_variant_info(&info));
+            info.input_len = 33;
+            info.is_bluetooth = 1;
+            ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+            info.is_bluetooth = 0;
+        }
+    }
+
+    /* #10: G24 standard edition advertises no brand/model string. */
+    info.pid = 0x522Cu;
+    info.interface_num = 2;
+    info.usage_page = 0xFF05u;
+    info.usage = 1;
+    info.output_len = 33;
+    wcscpy(info.manufacturer, L"PIXART");
+    wcscpy(info.product, L"Wireless Gaming Mouse");
+    ASSERT_TRUE(octans_proto_is_incott_mouse(&info));
+    ASSERT_TRUE(!octans_proto_incott_listen_only(&info));
+    ASSERT_EQ_INT(VAR_INDEP_AULA_SC900, first_matching_variant_info(&info));
+    int fallback_count = 0;
+    for (size_t p = 0; p < g_protocols_count; ++p) {
+        if (g_protocols[p].variant == VAR_INDEP_INCOTT_09 &&
+            octans_proto_matches_iface(&g_protocols[p], &info)) ++fallback_count;
+    }
+    ASSERT_EQ_INT(1, fallback_count);
+    octans_hid_info_t sibling = info;
+    sibling.usage_page = 0xFF00u;
+    sibling.interface_num = 1;
+    sibling.input_len = sibling.output_len = 0;
+    sibling.feature_len = 64;
+    ASSERT_TRUE(octans_proto_is_incott_mouse(&sibling));
+    ASSERT_EQ_INT(VAR_INDEP_INCOTT_09, first_matching_variant_info(&sibling));
+    sibling.pid = 0x622Cu;
+    ASSERT_TRUE(!octans_proto_is_incott_mouse(&sibling));
+    info.feature_len = 0;
+    ASSERT_EQ_INT(VAR_INDEP_AULA_SC900, first_matching_variant_info(&info));
+    info.is_system_exclusive = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.is_system_exclusive = 0;
+    info.interface_num = 3;
+    ASSERT_TRUE(!octans_proto_is_incott_mouse(&info));
+    info.interface_num = 2;
+    wcscpy(info.manufacturer, L"Other");
+    ASSERT_TRUE(!octans_proto_is_incott_mouse(&info));
+    wcscpy(info.product, L"INCOTT G23 Pro");
+    info.feature_len = 9;
+    ASSERT_TRUE(octans_proto_incott_listen_only(&info));
+    for (size_t p = 0; p < g_protocols_count; ++p) {
+        if (g_protocols[p].variant == VAR_INDEP_INCOTT_09)
+            ASSERT_TRUE(!octans_proto_matches_iface(&g_protocols[p], &info));
+    }
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    uint8_t push[33] = {0x09, 0x89, 0x24};
+    ASSERT_EQ_INT(1, octans_proto_parse_incott_push(push, sizeof(push), &r));
+    ASSERT_EQ_INT(9, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    push[1] = 0;
+    push[2] = 0;
+    ASSERT_EQ_INT(0, octans_proto_parse_incott_push(push, sizeof(push), &r));
+    ASSERT_EQ_INT(9, r.battery_percent);
+    push[1] = 69;
+    push[2] = 0xFF;
+    ASSERT_EQ_INT(0, octans_proto_parse_incott_push(push, sizeof(push), &r));
+    push[1] = 1;
+    push[2] = 0x24;
+    ASSERT_TRUE(octans_proto_parse_incott_push(push, sizeof(push), &r));
+    ASSERT_EQ_INT(1, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    push[1] = 0;
+    ASSERT_TRUE(!octans_proto_parse_incott_push(push, sizeof(push), &r));
+    ASSERT_EQ_INT(1, r.battery_percent);
+    push[1] = 0x81;
+    ASSERT_TRUE(octans_proto_parse_incott_push(push, sizeof(push), &r));
+    ASSERT_EQ_INT(1, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_TRUE(!octans_proto_parse_incott_push(push, 2, &r));
+    push[1] = 0xE4;
+    ASSERT_TRUE(octans_proto_parse_incott_push(push, sizeof(push), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    push[1] = 0xE5;
+    ASSERT_TRUE(!octans_proto_parse_incott_push(push, sizeof(push), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    const uint8_t feature[9] = {0x09, 0x89, 0xC5, 0x02, 0, 0, 0, 0, 0x5A};
+    ASSERT_EQ_INT(1, octans_proto_parse_incott(feature, sizeof(feature), &r));
+    ASSERT_EQ_INT(69, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, r.conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+}
+
 static void test_aula_sc900_pro_8k(void) {
     octans_hid_info_t info;
     memset(&info, 0, sizeof(info));
@@ -4495,6 +4650,7 @@ static void test_aula_sc900_pro_8k(void) {
     wcscpy(info.product, L"INCOTT G23");
     ASSERT_EQ_INT(VAR_INDEP_AULA_SC900, first_matching_variant_info(&info));
     wcscpy(info.product, L"Wraith W1");
+    ASSERT_TRUE(!octans_proto_is_incott_mouse(&info));
     ASSERT_EQ_INT(VAR_INDEP_INCOTT_09, first_matching_variant_info(&info));
 
     uint8_t report[33] = {0x09u, 0x5Fu, 0x10u};
@@ -9461,6 +9617,29 @@ static void test_v212_issues_batch(void) {
     wcscpy(info.manufacturer, L"CX");
     wcscpy(info.product, L"2.4G Wireless Receiver");
     ASSERT_EQ_INT(1, octans_proto_is_cx_fa09_receiver(&info));
+    info.interface_num = 1;
+    info.input_len = 20u; info.output_len = 20u;
+    info.usage_page = 0xFF02u; info.usage = 2u;
+    ASSERT_TRUE(octans_proto_cx_fa09_uses_interrupt_write(&info));
+    uint8_t k98_query[20];
+    const uint8_t k98_expected[20] = {0x13, 0x4A, 0x01, [19] = 0x5E};
+    octans_proto_build_mchose_by_wireless(k98_query);
+    ASSERT_EQ_INT(0, memcmp(k98_query, k98_expected, sizeof(k98_query)));
+    info.interface_num = 0;
+    ASSERT_TRUE(!octans_proto_cx_fa09_uses_interrupt_write(&info));
+    info.interface_num = 1;
+    info.is_bluetooth = 1;
+    ASSERT_TRUE(!octans_proto_cx_fa09_uses_interrupt_write(&info));
+    info.is_bluetooth = 0;
+    info.is_system_exclusive = 1;
+    ASSERT_TRUE(!octans_proto_cx_fa09_uses_interrupt_write(&info));
+    info.is_system_exclusive = 0;
+    info.usage_page = 0xFF04u;
+    ASSERT_TRUE(!octans_proto_cx_fa09_uses_interrupt_write(&info));
+    info.usage_page = 0xFF02u;
+    info.feature_len = 8u;
+    ASSERT_TRUE(!octans_proto_cx_fa09_uses_interrupt_write(&info));
+    info.feature_len = 0u;
     wcscpy(info.product, L"Other Dongle");
     ASSERT_EQ_INT(0, octans_proto_is_cx_fa09_receiver(&info));
     wcscpy(info.product, L"2.4G Wireless Receiver");
@@ -10447,6 +10626,7 @@ int main(void) {
     test_v1222_issues_batch();
     test_v1223_dareu_a955();
     test_aula_sc900_pro_8k();
+    test_incott_low_power_collections();
     test_aula_sc900_removal();
     test_v1224_issues_batch();
     test_delux_m618xsd();
@@ -10491,6 +10671,7 @@ int main(void) {
     test_misiom_m720_and_atk_a9pro();
     test_monka_mk6075pro_24g();
     test_eweadn_smart875();
+    test_poll_interval_config();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

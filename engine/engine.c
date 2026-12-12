@@ -30,6 +30,7 @@ typedef struct {
     wchar_t path[512];
     octans_hid_dev_t dev;
     octans_proto_reading_t latest;
+    uint64_t next_feature_ms;
     int seen;
 } octans_sc900_session_t;
 
@@ -199,13 +200,29 @@ static octans_device_kind_t guess_kind_from_iface(const octans_hid_info_t *info,
     return octans_infer_kind_from_group(info, all, count);
 }
 
+uint32_t octans_normalize_poll_interval_ms(uint32_t poll_interval_ms) {
+    if (poll_interval_ms < OCTANS_MIN_POLL_INTERVAL_MS) {
+        return OCTANS_MIN_POLL_INTERVAL_MS;
+    }
+    if (poll_interval_ms > OCTANS_MAX_POLL_INTERVAL_MS) {
+        return OCTANS_MAX_POLL_INTERVAL_MS;
+    }
+    return poll_interval_ms;
+}
+
+int octans_engine_set_poll_interval_ms(octans_engine_t *eng, uint32_t poll_interval_ms) {
+    if (!eng) return OCTANS_ERR_INVALID_ARG;
+    eng->cfg.poll_interval_ms = octans_normalize_poll_interval_ms(poll_interval_ms);
+    return OCTANS_OK;
+}
+
 octans_engine_t *octans_engine_create(const octans_config_t *cfg) {
     octans_engine_t *eng = (octans_engine_t *)calloc(1, sizeof(octans_engine_t));
     if (!eng) return NULL;
     if (cfg) {
         eng->cfg = *cfg;
     }
-    if (eng->cfg.poll_interval_ms == 0) eng->cfg.poll_interval_ms = 15000u;
+    eng->cfg.poll_interval_ms = octans_normalize_poll_interval_ms(eng->cfg.poll_interval_ms);
     if (eng->cfg.passive_listen_ms == 0) eng->cfg.passive_listen_ms = 250u;
     octans_merge_init(&eng->merge);
     init_ini_path(eng->ini_path, eng->devices_ini_path);
@@ -241,9 +258,12 @@ void octans_engine_destroy(octans_engine_t *eng) {
 static int poll_sc900(octans_engine_t *eng, const proto_entry_t *entry,
                       const octans_hid_info_t *info, octans_proto_reading_t *out) {
     octans_sc900_session_t *session = NULL;
+    const int feature = entry->variant == VAR_INDEP_INCOTT_09;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_sc900_session_t *slot = &eng->sc900_sessions[i];
-        if (wcscmp(slot->path, info->path) == 0) {
+        /* A single path can support both transports. Never mistake a cached
+         * Feature reply for a live push and bypass the next scheduled read. */
+        if ((slot->next_feature_ms != 0) == feature && wcscmp(slot->path, info->path) == 0) {
             session = slot;
             break;
         }
@@ -255,7 +275,20 @@ static int poll_sc900(octans_engine_t *eng, const proto_entry_t *entry,
         session->path[511] = L'\0';
     }
     session->seen = 1;
-    if (!octans_proto_poll_aula_sc900(entry, info, &session->dev, &session->latest)) return 0;
+    if (feature) {
+        uint64_t now = GetTickCount64();
+        if (now >= session->next_feature_ms) {
+            session->next_feature_ms = now + 60000u;
+            /* Clear stale data on a real timeout, but keep it between active queries. */
+            session->latest.valid = octans_proto_query_iface_ex(entry, info,
+                eng->ifaces, eng->iface_count, eng->cfg.passive_listen_ms,
+                eng->cfg.debug_log, &session->latest);
+            session->latest.drop_when_missing = 1;
+        }
+        if (!session->latest.valid) return 0;
+    } else if (!octans_proto_poll_aula_sc900(entry, info, &session->dev, &session->latest)) {
+        return 0;
+    }
     *out = session->latest;
     return 1;
 }
@@ -652,32 +685,41 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         }
     }
 
-    /* Two-pass scan: exact-PID entries first across all interfaces so a sibling collection
-     * never receives an unrelated wildcard probe before the device's real interface matches.
-     * FA09 backoff is deferred until the whole receiver group has been tried:
-     * one failing collection must not cut off a later sibling that can answer. */
-    char fa09_pending_group[64] = {0};
-    int fa09_group_failed = 0;
-    int fa09_group_succeeded = 0;
-    for (int pass = 0; pass < 2 && rcount < 64; ++pass) {
+    /* Persistent status inputs, then exact PID matches, then wildcards. */
+    uint8_t fa09_failed[OCTANS_MAX_HID_IFACES] = {0};
+    uint8_t incott_pending[OCTANS_MAX_HID_IFACES] = {0};
+    for (int pass = -1; pass < 2 && rcount < 64; ++pass) {
       for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
         if (info->vid == 0u || group_hit[i]) continue;
-        int fa09_tried_failed = 0;
-
+        /* Claim persistent INCOTT/AULA status before any sibling Feature fallback. */
+        if (pass < 0 && (info->vid != 0x093Au || (info->pid != 0x522Cu && info->pid != 0x622Cu) ||
+                         info->input_len != 33u || (info->usage_page != 0xFF05u && info->usage_page != 0xFF00u))) {
+            continue;
+        }
         for (size_t p = 0; p < g_protocols_count && rcount < 64; ++p) {
+            int is_sc900 = (g_protocols[p].variant == VAR_INDEP_AULA_SC900);
             int is_wild = (octans_dec16(g_protocols[p].pid, 2u) == 0xFFFFu);
-            if (is_wild != pass) continue;
+            if (pass < 0 ? !is_sc900 : (is_sc900 || is_wild != pass)) continue;
             if (!octans_proto_matches_iface(&g_protocols[p], info)) continue;
             octans_proto_reading_t r;
-            int is_sc900 = (g_protocols[p].variant == VAR_INDEP_AULA_SC900);
+            int is_incott_wireless_feature = g_protocols[p].variant == VAR_INDEP_INCOTT_09 &&
+                                            !(g_protocols[p].flags & PROTO_F_WIRED) &&
+                                            octans_proto_is_incott_mouse(info);
             int is_w8k = (g_protocols[p].variant == VAR_KB_BYTECH_W8K && !(g_protocols[p].flags & PROTO_F_WIRED));
             int is_barracuda = (g_protocols[p].variant == VAR_RAZER_BARRACUDA_X_RACE);
             int ok = 0;
             if (is_barracuda) {
                 register_barracuda(eng, &g_protocols[p], info);
-            } else if (is_sc900) {
+            } else if (is_sc900 || is_incott_wireless_feature) {
                 ok = poll_sc900(eng, &g_protocols[p], info, &r);
+                if (!ok && is_sc900 && g_protocols[p].interface_num != 3 &&
+                    !(g_protocols[p].flags & PROTO_F_WIRED) && !octans_proto_incott_listen_only(info)) {
+                    /* Keep the reader open. Let all siblings listen before
+                     * attempting the existing Feature path, including on this HID. */
+                    incott_pending[i] = 1;
+                    break;
+                }
             } else if (is_w8k) {
                 ok = poll_w8k(eng, &g_protocols[p], info, manual, &r);
             } else {
@@ -685,20 +727,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                                                  eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
                 if (pass == 0 && octans_proto_is_cx_fa09_receiver(info) &&
                     g_protocols[p].variant == VAR_KB_MCHOSE_BY) {
-                    if (!fa09_pending_group[0]) {
-                        strncpy(fa09_pending_group, info->group_key, sizeof(fa09_pending_group) - 1);
-                        fa09_pending_group[sizeof(fa09_pending_group) - 1] = '\0';
-                    }
                     if (ok) {
-                        fa09_group_succeeded = 1;
                         dead_group_remove(eng->dead_fa09_groups, eng->dead_fa09_next_ms,
                                           eng->dead_fa09_fails, info->group_key);
                     } else {
-                        /* Do not cut off sibling rows/collections of the same receiver
-                         * after one failed variant: defer backoff until the whole
-                         * group has been tried this poll. */
-                        fa09_tried_failed = 1;
-                        fa09_group_failed = 1;
+                        fa09_failed[i] = 1;
                     }
                 } else if (!ok && (g_protocols[p].flags & PROTO_F_WIRED) &&
                            g_protocols[p].variant == VAR_KB_MCHOSE_BY &&
@@ -713,7 +746,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                     break;
                 }
             }
-            if (!ok && !is_sc900 && !is_w8k && !is_barracuda) continue;
+            if (!ok && !is_sc900 && !is_w8k && !is_barracuda && !is_incott_wireless_feature) continue;
             if (ok) {
                 /* Refine mouse/keyboard kind on generic wildcard rows using sibling HID collections & product string */
                 if (is_wild &&
@@ -750,23 +783,39 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             }
             break;
         }
-        /* End of this interface's rows: remember the failure, but do not mark
-         * siblings hit yet -- a later collection of the same receiver may answer. */
-        (void)fa09_tried_failed;
       }
-    }
-
-    /* Whole FA09 receiver group tried: back off only if nothing answered. */
-    if (fa09_group_failed && !fa09_group_succeeded && fa09_pending_group[0]) {
-        dead_group_add(eng->dead_fa09_groups, eng->dead_fa09_next_ms,
-                       eng->dead_fa09_fails, fa09_pending_group, GetTickCount64());
+      if (pass < 0) {
+          /* #10 exposes FF00:1 Feature 64 as well as FF05:1 Feature 9.
+           * Prefer the actual battery collection regardless of enumeration order. */
+          for (size_t i = 0; i < eng->iface_count; ++i) {
+              if (!incott_pending[i] || eng->ifaces[i].feature_len != 9u) continue;
+              for (size_t k = 0; k < eng->iface_count; ++k) {
+                  if (eng->ifaces[k].feature_len > 9u &&
+                      strcmp(eng->ifaces[i].group_key, eng->ifaces[k].group_key) == 0)
+                      group_hit[k] = 1;
+              }
+          }
+      } else if (pass == 0) {
+          /* A silent known input must not trigger unrelated discovery writes.
+           * Back off each failed FA09 receiver once, after all its siblings. */
+          for (size_t i = 0; i < eng->iface_count; ++i) {
+              if (group_hit[i] || (!incott_pending[i] && !fa09_failed[i])) continue;
+              const char *group = eng->ifaces[i].group_key;
+              if (fa09_failed[i])
+                  dead_group_add(eng->dead_fa09_groups, eng->dead_fa09_next_ms,
+                                 eng->dead_fa09_fails, group, GetTickCount64());
+              for (size_t k = 0; k < eng->iface_count; ++k) {
+                  if (strcmp(group, eng->ifaces[k].group_key) == 0) group_hit[k] = 1;
+              }
+          }
+      }
     }
 
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_sc900_session_t *session = &eng->sc900_sessions[i];
         if (session->path[0] && !session->seen) {
             octans_hid_close(&session->dev);
-            session->path[0] = L'\0';
+            memset(session, 0, sizeof(*session));
         }
         session->seen = 0;
     }

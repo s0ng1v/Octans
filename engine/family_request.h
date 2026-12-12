@@ -243,6 +243,9 @@ int octans_proto_parse_royuan_fb(const uint8_t *buf, size_t len, octans_proto_re
 void octans_proto_build_royalaxe_r87(uint8_t out65[65]);
 int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_incott_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_is_incott_mouse(const octans_hid_info_t *info);
+int octans_proto_incott_listen_only(const octans_hid_info_t *info);
 void octans_proto_build_aula_f87v2d_info(unsigned block, uint8_t out33[33]);
 int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info);
 int octans_proto_parse_aula_x5_ultra(const uint8_t *buf, size_t len, uint8_t cmd,
@@ -463,6 +466,7 @@ int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info);
 void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
                                         size_t count, uint8_t *excluded);
 int octans_proto_is_cx_fa09_receiver(const octans_hid_info_t *info);
+int octans_proto_cx_fa09_uses_interrupt_write(const octans_hid_info_t *info);
 
 /**
  * Execute one protocol table entry against an enumerated HID interface.

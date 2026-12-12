@@ -2873,14 +2873,21 @@ int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_pro
     return 1;
 }
 
+int octans_proto_parse_incott_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    /* GamingMouse 1.3.7 (0x438182..0x43819d): 33-byte Input has a packed
+     * percentage. 01 24 means 1% with a DPI/rate byte, not charging at 36%. */
+    if (!buf || !out || len != 33u || !(buf[1] & 0x7Fu)) return 0;
+    return octans_proto_parse_aula_sc900(buf, len, out);
+}
+
 int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 3u || buf[0] != 0x09u) return 0;
-    /* PixArt 093A:522C/622C (INCOTT / AULA SC900 Pro GamingMouse.exe):
-     * Feature 0x89 reply: [09, 89(echo), batt(1..100), conn(0=8K/1=1K/2=wired), rate, dpi, 0, 0, 5A]. */
     if (buf[1] == 0x89u) {
-        if (len < 9u || buf[8] != 0x5Au || buf[2] == 0u || buf[2] > 100u) return 0;
-        out->battery_percent = (int8_t)buf[2];
-        out->power_state = OCTANS_PWR_DISCHARGING;
+        if (len < 9u || buf[8] != 0x5Au) return 0;
+        const uint8_t percent = buf[2] & 0x7Fu;
+        if (percent == 0u || percent > 100u) return 0;
+        out->battery_percent = (int8_t)percent;
+        out->power_state = (buf[2] & 0x80u) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
         if (buf[3] == 2u) out->conn = OCTANS_CONN_WIRED;
         out->valid = 1;
         return 1;
@@ -2896,11 +2903,10 @@ int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_readi
         out->valid = 1;
         return 1;
     }
-    uint8_t raw = d[0];
-    uint8_t pct = (uint8_t)(raw & 0x7Fu);
-    if (pct == 0u || pct > 100u) return 0;
-    out->battery_percent = (int8_t)pct;
-    out->power_state = (raw & 0x80u) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    const uint8_t percent = d[0] & 0x7Fu;
+    if (percent == 0u || percent > 100u) return 0;
+    out->battery_percent = (int8_t)percent;
+    out->power_state = (d[0] & 0x80u) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
     out->valid = 1;
     return 1;
 }
@@ -5931,6 +5937,28 @@ static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
            info->feature_len == 0u;
 }
 
+int octans_proto_is_incott_mouse(const octans_hid_info_t *info) {
+    if (!info || info->vid != 0x093Au || (info->pid != 0x522Cu && info->pid != 0x622Cu) ||
+        info->is_bluetooth || info->is_system_exclusive) return 0;
+    if (wstr_contains_ascii_nocase(info->product, "incott")) return 1;
+    /* G24 standard (#10): match only the observed PixArt collections. */
+    if (info->pid != 0x522Cu || info->usage != 1u ||
+        _wcsicmp(info->manufacturer, L"PIXART") != 0 ||
+        _wcsicmp(info->product, L"Wireless Gaming Mouse") != 0) return 0;
+    if (info->interface_num == 1 && info->usage_page == 0xFF00u)
+        return !info->input_len && !info->output_len && info->feature_len == 64u;
+    return info->interface_num == 2 && info->usage_page == 0xFF05u &&
+           info->input_len == 33u && info->output_len == 33u &&
+           (info->feature_len == 0u || info->feature_len == 9u);
+}
+
+int octans_proto_incott_listen_only(const octans_hid_info_t *info) {
+    /* Original G23 Pro / 8K path (#47): reopening or polling suppresses pushes. */
+    return info && info->usage_page == 0xFF05u && info->usage == 1u &&
+           info->input_len == 33u && wstr_contains_ascii_nocase(info->product, "incott") &&
+           (info->pid == 0x622Cu || !wstr_contains_ascii_nocase(info->product, "G24"));
+}
+
 int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info) {
     if (!e || !info) return 0;
     uint16_t vid = octans_dec16(e->vid, 1u);
@@ -6213,15 +6241,17 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_AULA_SC900 || e->variant == VAR_INDEP_INCOTT_09) {
         int is_sc900 = _wcsicmp(info->product, L"SC900PRO") == 0 ||
                        _wcsicmp(info->product, L"SC900 Pro") == 0;
-        int is_incott = wstr_contains_ascii_nocase(info->product, "incott");
+        int is_incott = octans_proto_is_incott_mouse(info);
         if (e->variant == VAR_INDEP_AULA_SC900) {
             if (info->is_bluetooth || info->is_system_exclusive || info->input_len != 33u) return 0;
+            if (info->usage != u) return 0;
             if (e->interface_num == 3) {
                 if (!is_sc900) return 0;
             } else {
                 if (!is_incott) return 0;
             }
-        } else if (is_sc900 || (is_incott && info->input_len == 33u && info->usage_page == 0xFF05u && info->usage == 0x0001u)) {
+        } else if (info->is_bluetooth || info->is_system_exclusive || is_sc900 ||
+                   (is_incott && (info->feature_len < 9u || octans_proto_incott_listen_only(info)))) {
             return 0;
         }
     }
@@ -6400,6 +6430,12 @@ int octans_proto_is_cx_fa09_receiver(const octans_hid_info_t *info) {
     return info && !info->is_bluetooth && info->vid == 0x3554u && info->pid == 0xFA09u &&
            _wcsicmp(info->manufacturer, L"CX") == 0 &&
            _wcsicmp(info->product, L"2.4G Wireless Receiver") == 0;
+}
+
+int octans_proto_cx_fa09_uses_interrupt_write(const octans_hid_info_t *info) {
+    return octans_proto_is_cx_fa09_receiver(info) && !info->is_system_exclusive &&
+           info->interface_num == 1 && info->usage_page == 0xFF02u && info->usage == 2u &&
+           info->input_len == 20u && info->output_len == 20u && info->feature_len == 0u;
 }
 
 static void copy_ascii_to_wide(wchar_t *dst, size_t cap, const char *src) {
@@ -6619,7 +6655,8 @@ int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t
     int opening = !dev->can_read;
     if (opening) {
         init_reading_from_entry(e, info, latest);
-        if (octans_hid_open(info->path, 1, 1, dev) < 0 || !dev->can_read || dev->input_len != 33u) {
+        const int want_write = !is_incott || (e->flags & PROTO_F_WIRED);
+        if (octans_hid_open(info->path, want_write, 1, dev) < 0 || !dev->can_read || dev->input_len != 33u) {
             octans_hid_close(dev);
             return 0;
         }
@@ -6648,11 +6685,12 @@ int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t
         /* INCOTT G23 Pro pushes 0x09 every ~2s on 522C and goes silent >1 min if reopened or spammed.
          * Wait briefly on first open until the first valid frame arrives, then keep the handle open
          * and preserve the last valid reading across silent ticks. */
-        int got = 0;
-        uint32_t first_wait = (opening && !latest->valid) ? 2200u : 1u;
+        /* #10 has two 33-byte inputs. Don't block twice on first discovery. */
+        int wait_for_push = info->feature_len == 9u || octans_proto_incott_listen_only(info);
+        uint32_t first_wait = (opening && !latest->valid && wait_for_push) ? 2200u : 1u;
         for (int i = 0; i < 32; ++i) {
             uint8_t buf[33];
-            uint32_t tms = (i == 0 && !got) ? first_wait : 1u;
+            uint32_t tms = (i == 0) ? first_wait : 1u;
             int n = octans_hid_read_input(dev, buf, sizeof(buf), tms);
             if (n < 0) {
                 octans_hid_close(dev);
@@ -6660,9 +6698,7 @@ int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t
                 return 0;
             }
             if (!n) break;
-            if (octans_proto_parse_aula_sc900(buf, (size_t)n, latest) && latest->battery_percent > 0) {
-                got = 1;
-            }
+            octans_proto_parse_incott_push(buf, (size_t)n, latest);
         }
         if (!latest->valid) return 0;
         latest->drop_when_missing = 1;
@@ -8747,8 +8783,15 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 if (wstr_contains_ascii_nocase(info->product, "LEOBOG")) {
                     octans_proto_build_leobog_20b(by_cmds[ncmds++]);
                 }
+                /* KZZI V2.6 type-1 sends by 20-byte overlapped WriteFile
+                 * (DeviceDriver.exe 0x40de50 -> 0x40da80 -> 0x40e0f0).
+                 * A timeout must not resend via the control endpoint. */
+                const int cx_interrupt_only = octans_proto_cx_fa09_uses_interrupt_write(info);
                 for (size_t ci = 0; ci < ncmds && !ok; ++ci) {
-                    if (hid_write_intr_or_out(&dev, by_cmds[ci], 20u) == 0) {
+                    int sent = cx_interrupt_only
+                        ? octans_hid_write_output_intr_timed(&dev, by_cmds[ci], 20u, 500u)
+                        : hid_write_intr_or_out(&dev, by_cmds[ci], 20u);
+                    if (sent == 0) {
                         for (int a = 0; a < 5; ++a) {
                             int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
                             if (n >= 7 && octans_proto_parse_mchose_by(resp, (size_t)n, 0, out)) {
@@ -9148,11 +9191,8 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             memset(req, 0, flen);
             req[0] = 0x09u;
             req[1] = octans_dec8(OCTANS_ENC8(0x89u, 136), 136u);
+            /* Send once. A busy receiver may need several reads of that same reply. */
             ok = hid_query_feat_parse(&dev, req, flen, 0x09u, 4, 40u, 9, octans_proto_parse_incott, out);
-            if (!ok && dev.can_read) {
-                int n = octans_hid_read_input(&dev, resp, sizeof(resp), 160u);
-                if (n >= 3 && octans_proto_parse_incott(resp, (size_t)n, out)) ok = 1;
-            }
         } else if (e->variant == VAR_INDEP_LENOVO_VOIP && dev.feature_len >= 61u && dev.can_read) {
             size_t flen = (dev.feature_len <= sizeof(req)) ? dev.feature_len : 61u;
             memset(req, 0, flen);

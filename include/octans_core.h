@@ -14,6 +14,9 @@ extern "C" {
 /** Maximum number of simultaneous merged devices managed by the backend. */
 #define OCTANS_MAX_DEVICES 32
 
+#define OCTANS_MIN_POLL_INTERVAL_MS 15000u
+#define OCTANS_MAX_POLL_INTERVAL_MS 300000u
+
 /** Standard backend error codes (0 = success, negative = failure). */
 enum {
     OCTANS_OK = 0,
@@ -48,6 +51,12 @@ typedef struct octans_config {
 
 /** Create and initialize an Octans backend engine instance. */
 octans_engine_t *octans_engine_create(const octans_config_t *cfg);
+
+/** Keep the background HID poll interval within the supported low-frequency range. */
+uint32_t octans_normalize_poll_interval_ms(uint32_t poll_interval_ms);
+
+/** Update the background HID poll interval on the engine's polling thread. */
+int octans_engine_set_poll_interval_ms(octans_engine_t *eng, uint32_t poll_interval_ms);
 
 /** Destroy engine instance and release internal resources. */
 void octans_engine_destroy(octans_engine_t *eng);

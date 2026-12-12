@@ -330,6 +330,7 @@ struct UiState {
     float tray_scale = 0.0f;
     BatteryDisplayMode display_mode = DISPLAY_MODE_TRAY_ONLY;
     wchar_t taskbar_display[CCHDEVICENAME] = {};
+    int poll_interval_seconds = 15;
     bool has_custom_panel_pos = false;
     int custom_panel_x = 0;
     int custom_panel_y = 0;
@@ -442,6 +443,7 @@ void ActionSavePanelPosition(int x, int y);
 void ActionResetPanelPosition();
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
+void ActionSetPollIntervalSeconds(int seconds);
 void ActionSetThemeMode(ThemeMode mode);
 void ActionSetDisplayMode(BatteryDisplayMode mode);
 void ActionSetTaskbarDisplay(const wchar_t *display);

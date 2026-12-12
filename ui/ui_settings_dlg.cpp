@@ -21,6 +21,7 @@ enum SettingsHit : int {
     SET_HIT_AUTO_UPDATE,
     SET_HIT_DISPLAY_MODE,
     SET_HIT_TASKBAR_MONITOR,
+    SET_HIT_POLL_INTERVAL,
     SET_HIT_LANG_0,
     SET_HIT_LANG_1,
     SET_HIT_LANG_2,
@@ -71,6 +72,7 @@ struct SettingsState {
     D2D1_RECT_F rc_auto_update = {};
     D2D1_RECT_F rc_display_mode = {};
     D2D1_RECT_F rc_taskbar_monitor = {};
+    D2D1_RECT_F rc_poll_interval = {};
     D2D1_RECT_F rc_lang_card = {};
     D2D1_RECT_F rc_lang[UI_LANG_COUNT] = {};
 
@@ -106,7 +108,7 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     s.logical_w = w;
 
     bool show_monitor = (GetState().display_mode != DISPLAY_MODE_TRAY_ONLY);
-    float normal_h = show_monitor ? 538.0f : 448.0f;
+    float normal_h = show_monitor ? 590.0f : 500.0f;
     bool compact = (max_logical_h > 0.0f && normal_h > max_logical_h);
 
     float header_h = compact ? 38.0f : 46.0f;
@@ -142,14 +144,16 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     s.rc_auto_update  = MakeRect(card_l + 4.0f, gen_y + row_h + 2.0f, card_r - 4.0f, mode_y - 2.0f);
     s.rc_display_mode = MakeRect(card_l + 4.0f, mode_y + 2.0f, card_r - 4.0f, mode_y + 2.0f + dd_h);
 
+    float poll_y = mode_y + dd_h + (compact ? 8.0f : 10.0f);
     if (show_monitor) {
-        float mon_y = mode_y + (compact ? 44.0f : 50.0f);
+        float mon_y = mode_y + dd_h + 4.0f;
         s.rc_taskbar_monitor = MakeRect(card_l + 4.0f, mon_y + 2.0f, card_r - 4.0f, mon_y + 2.0f + dd_h);
-        s.rc_gen_card        = MakeRect(card_l, y, card_r, mon_y + (compact ? 74.0f : 92.0f));
+        poll_y = mon_y + dd_h + (compact ? 32.0f : 42.0f);
     } else {
         s.rc_taskbar_monitor = {};
-        s.rc_gen_card        = MakeRect(card_l, y, card_r, mode_y + dd_h + 4.0f);
     }
+    s.rc_poll_interval = MakeRect(card_l + 4.0f, poll_y + 2.0f, card_r - 4.0f, poll_y + 2.0f + dd_h);
+    s.rc_gen_card = MakeRect(card_l, y, card_r, poll_y + dd_h + 4.0f);
     y = s.rc_gen_card.bottom + (compact ? 22.0f : 32.0f);
 
     /* 3 rows x 2 columns language selector grid inside its own rounded card */
@@ -794,6 +798,33 @@ static void ShowTaskbarMonitorDropdown(SettingsState &s) {
     }
 }
 
+static void ShowPollIntervalDropdown(SettingsState &s) {
+    static const int intervals[] = {15, 30, 60, 120, 300};
+    DropdownItem items[ARRAYSIZE(intervals)] = {};
+    for (size_t i = 0; i < ARRAYSIZE(intervals); ++i) {
+        _snwprintf(items[i].label, ARRAYSIZE(items[i].label) - 1,
+                   Tr(STR_POLL_INTERVAL_FMT), intervals[i]);
+        items[i].selected = (GetState().poll_interval_seconds == intervals[i]);
+    }
+
+    s.open_dropdown_hit = SET_HIT_POLL_INTERVAL;
+    bool outside = false;
+    int chosen = ShowSettingsDropdown(s, s.rc_poll_interval, items,
+                                      static_cast<int>(ARRAYSIZE(items)), &outside);
+    if (chosen >= 0 && static_cast<size_t>(chosen) < ARRAYSIZE(intervals)) {
+        ActionSetPollIntervalSeconds(intervals[chosen]);
+    }
+    if (outside && chosen < 0) {
+        DismissSettings(s);
+        return;
+    }
+    if (!s.done && s.hwnd) {
+        SetForegroundWindow(s.hwnd);
+        SetActiveWindow(s.hwnd);
+        RepaintSettings(s);
+    }
+}
+
 static void DrawSettingsSlidersGlyph(
     ID2D1RenderTarget *rt,
     ID2D1Brush *brush,
@@ -1182,10 +1213,22 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 if (s.fmt_hint) {
                     b->SetColor(pal.text_muted);
                     rt->DrawText(display_hint, static_cast<UINT32>(wcslen(display_hint)), s.fmt_hint.Get(),
-                                 MakeRect(s.rc_taskbar_monitor.left + 10.0f, s.rc_taskbar_monitor.bottom,
-                                          s.rc_taskbar_monitor.right - 10.0f, s.rc_gen_card.bottom - 4.0f), b.Get());
+                                 MakeRect(s.rc_taskbar_monitor.left + 10.0f, s.rc_taskbar_monitor.bottom + 2.0f,
+                                          s.rc_taskbar_monitor.right - 10.0f, s.rc_poll_interval.top - 3.0f), b.Get());
                 }
             }
+
+            if (st.display_mode == DISPLAY_MODE_TRAY_ONLY) {
+                float poll_divider = (s.rc_display_mode.bottom + s.rc_poll_interval.top) * 0.5f;
+                b->SetColor(div_col);
+                rt->DrawLine(MakePt(s.rc_gen_card.left + 12.0f, poll_divider),
+                             MakePt(s.rc_gen_card.right - 12.0f, poll_divider), b.Get(), 1.0f);
+            }
+            wchar_t poll_interval[40] = {};
+            _snwprintf(poll_interval, ARRAYSIZE(poll_interval) - 1,
+                       Tr(STR_POLL_INTERVAL_FMT), st.poll_interval_seconds);
+            draw_dropdown_row(s.rc_poll_interval, SET_HIT_POLL_INTERVAL,
+                              Tr(STR_POLL_INTERVAL), poll_interval);
 
             /* Section 2: Interface Language Card */
             b->SetColor(pal.text_secondary);
@@ -1302,6 +1345,7 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
     if (PtInS(s.rc_auto_update, dx, dy)) return SET_HIT_AUTO_UPDATE;
     if (PtInS(s.rc_display_mode, dx, dy)) return SET_HIT_DISPLAY_MODE;
     if (PtInS(s.rc_taskbar_monitor, dx, dy)) return SET_HIT_TASKBAR_MONITOR;
+    if (PtInS(s.rc_poll_interval, dx, dy)) return SET_HIT_POLL_INTERVAL;
     for (int i = 0; i < UI_LANG_COUNT; ++i) {
         if (PtInS(s.rc_lang[i], dx, dy)) return SET_HIT_LANG_0 + i;
     }
@@ -1435,6 +1479,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ShowDisplayModeDropdown(*s);
                 } else if (hz == SET_HIT_TASKBAR_MONITOR) {
                     ShowTaskbarMonitorDropdown(*s);
+                } else if (hz == SET_HIT_POLL_INTERVAL) {
+                    ShowPollIntervalDropdown(*s);
                 } else if (hz >= SET_HIT_LANG_0 && hz < SET_HIT_LANG_0 + UI_LANG_COUNT) {
                     ActionSetLanguage(static_cast<UiLanguage>(hz - SET_HIT_LANG_0));
                     RepaintSettings(*s);
@@ -1455,6 +1501,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     s->focused_hit = SET_HIT_DISPLAY_MODE;
                 } else if (s->focused_hit == SET_HIT_DISPLAY_MODE && has_mon) {
                     s->focused_hit = SET_HIT_TASKBAR_MONITOR;
+                } else if (s->focused_hit == SET_HIT_DISPLAY_MODE ||
+                           s->focused_hit == SET_HIT_TASKBAR_MONITOR) {
+                    s->focused_hit = SET_HIT_POLL_INTERVAL;
                 } else {
                     s->focused_hit = SET_HIT_NONE;
                 }
@@ -1480,6 +1529,10 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 }
                 if (s->focused_hit == SET_HIT_TASKBAR_MONITOR && GetState().display_mode != DISPLAY_MODE_TRAY_ONLY) {
                     ShowTaskbarMonitorDropdown(*s);
+                    return 0;
+                }
+                if (s->focused_hit == SET_HIT_POLL_INTERVAL) {
+                    ShowPollIntervalDropdown(*s);
                     return 0;
                 }
             }

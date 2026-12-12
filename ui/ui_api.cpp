@@ -99,6 +99,11 @@ static void LoadUiConfig() {
     wchar_t ini[MAX_PATH] = {};
     GetUiIniPath(dir, ini);
 
+    int poll_interval_seconds = static_cast<int>(GetPrivateProfileIntW(L"General", L"PollIntervalSeconds", 15, ini));
+    if (poll_interval_seconds < 15) poll_interval_seconds = 15;
+    if (poll_interval_seconds > 300) poll_interval_seconds = 300;
+    g_state.poll_interval_seconds = poll_interval_seconds;
+
     int style_v = static_cast<int>(GetPrivateProfileIntW(L"UI", L"TrayStyle", 0, ini));
     if (style_v == 1) g_state.tray_style = TRAY_STYLE_NEBULA;
     else if (style_v == 2) g_state.tray_style = TRAY_STYLE_PULSAR;
@@ -1284,6 +1289,26 @@ void ActionToggleAutoCheckUpdates() {
     PanelOnUpdateStateChanged();
     if (g_state.auto_check_updates && !g_state.update_available) {
         MaybeStartBackgroundUpdateCheck(true);
+    }
+}
+
+void ActionSetPollIntervalSeconds(int seconds) {
+    if (seconds < 15) seconds = 15;
+    if (seconds > 300) seconds = 300;
+    if (g_state.poll_interval_seconds == seconds) return;
+
+    wchar_t dir[MAX_PATH] = {};
+    wchar_t ini[MAX_PATH] = {};
+    wchar_t value[16] = {};
+    GetUiIniPath(dir, ini);
+    if (dir[0]) CreateDirectoryW(dir, nullptr);
+    _snwprintf(value, ARRAYSIZE(value) - 1, L"%d", seconds);
+    if (!WritePrivateProfileStringW(L"General", L"PollIntervalSeconds", value, ini)) return;
+    g_state.poll_interval_seconds = seconds;
+    if (g_state.request_background_refresh) {
+        g_state.request_background_refresh(g_state.backend_ctx);
+    } else if (g_state.ops.request_refresh) {
+        g_state.ops.request_refresh(g_state.backend_ctx);
     }
 }
 
