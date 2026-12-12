@@ -1,4 +1,5 @@
 #include "ui_settings_dlg.h"
+#include "ui_taskbar.h"
 #include "ui_i18n.h"
 #include "ui_theme.h"
 #include "ui_fonts.h"
@@ -22,6 +23,8 @@ enum SettingsHit : int {
     SET_HIT_DISPLAY_MODE,
     SET_HIT_TASKBAR_MONITOR,
     SET_HIT_POLL_INTERVAL,
+    SET_HIT_CAPSULE_FIXED,
+    SET_HIT_CAPSULE_SLIDER,
     SET_HIT_LANG_0,
     SET_HIT_LANG_1,
     SET_HIT_LANG_2,
@@ -55,6 +58,10 @@ struct SettingsState {
     float auto_target = 0.0f;
     float upd_pos = 0.0f;
     float upd_target = 0.0f;
+    float fixed_pos = 0.0f;
+    float layout_limit = 0.0f;
+    float slider_reserve = 0.0f;
+    int drag_pct = -1;
     float close_ht = 0.0f;
     float theme_seg_pos = 0.0f;
     float theme_seg_target = 0.0f;
@@ -70,6 +77,8 @@ struct SettingsState {
     D2D1_RECT_F rc_theme_seg[3] = {};
     D2D1_RECT_F rc_autostart = {};
     D2D1_RECT_F rc_auto_update = {};
+    D2D1_RECT_F rc_fixed = {};
+    D2D1_RECT_F rc_slider = {};
     D2D1_RECT_F rc_display_mode = {};
     D2D1_RECT_F rc_taskbar_monitor = {};
     D2D1_RECT_F rc_poll_interval = {};
@@ -152,6 +161,20 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     } else {
         s.rc_taskbar_monitor = {};
     }
+    s.rc_fixed = {};
+    s.rc_slider = {};
+    s.slider_reserve = 0.0f;
+    if (show_monitor) {
+        s.rc_fixed = MakeRect(card_l + 4.0f, poll_y + 2.0f, card_r - 4.0f, poll_y + row_h - 2.0f);
+        poll_y += row_h;
+        const float slider_h = compact ? 28.0f : 32.0f;
+        if (GetState().capsule_fixed_pos) {
+            s.rc_slider = MakeRect(card_l + 10.0f, poll_y, card_r - 10.0f, poll_y + slider_h - 2.0f);
+            poll_y += slider_h;
+        } else {
+            s.slider_reserve = slider_h;
+        }
+    }
     s.rc_poll_interval = MakeRect(card_l + 4.0f, poll_y + 2.0f, card_r - 4.0f, poll_y + 2.0f + dd_h);
     s.rc_gen_card = MakeRect(card_l, y, card_r, poll_y + dd_h + 4.0f);
     y = s.rc_gen_card.bottom + (compact ? 22.0f : 32.0f);
@@ -224,6 +247,14 @@ static bool EnsureSettingsResources(SettingsState &s) {
         }
     }
     return s.rt.Get() != nullptr;
+}
+
+static float SliderLeft(const SettingsState &s) { return s.rc_slider.left + 8.0f; }
+static float SliderRight(const SettingsState &s) { return s.rc_slider.right - 42.0f; }
+
+static int SliderPercent(const SettingsState &s, float x) {
+    float t = (x - SliderLeft(s)) / (SliderRight(s) - SliderLeft(s));
+    return static_cast<int>(ClampF(t, 0.0f, 1.0f) * 100.0f + 0.5f);
 }
 
 static void RepaintSettings(SettingsState &s) {
@@ -1214,16 +1245,45 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                     b->SetColor(pal.text_muted);
                     rt->DrawText(display_hint, static_cast<UINT32>(wcslen(display_hint)), s.fmt_hint.Get(),
                                  MakeRect(s.rc_taskbar_monitor.left + 10.0f, s.rc_taskbar_monitor.bottom + 2.0f,
-                                          s.rc_taskbar_monitor.right - 10.0f, s.rc_poll_interval.top - 3.0f), b.Get());
+                                          s.rc_taskbar_monitor.right - 10.0f, s.rc_fixed.top - 3.0f), b.Get());
                 }
             }
 
-            if (st.display_mode == DISPLAY_MODE_TRAY_ONLY) {
-                float poll_divider = (s.rc_display_mode.bottom + s.rc_poll_interval.top) * 0.5f;
-                b->SetColor(div_col);
-                rt->DrawLine(MakePt(s.rc_gen_card.left + 12.0f, poll_divider),
-                             MakePt(s.rc_gen_card.right - 12.0f, poll_divider), b.Get(), 1.0f);
+            if (s.rc_fixed.bottom > 0) {
+                draw_switch_row(s.rc_fixed, SET_HIT_CAPSULE_FIXED, Tr(STR_CAPSULE_FIXED),
+                                Tr(STR_CAPSULE_FIXED_DESC), s.fixed_pos);
+                if (s.focused_hit == SET_HIT_CAPSULE_FIXED || s.focused_hit == SET_HIT_CAPSULE_SLIDER) {
+                    const auto &focus = s.focused_hit == SET_HIT_CAPSULE_FIXED ? s.rc_fixed : s.rc_slider;
+                    b->SetColor(accent);
+                    rt->DrawRoundedRectangle(MakeRoundedRect(focus, 7, 7), b.Get(), 1.0f);
+                }
             }
+            if (s.rc_slider.bottom > 0) {
+                const auto &r = s.rc_slider;
+                const int pct = s.drag_pct >= 0 ? s.drag_pct : st.capsule_fixed_pct;
+                const float left = SliderLeft(s), right = SliderRight(s);
+                const float cy = (r.top + r.bottom) * 0.5f;
+                const float thumb = LerpF(left, right, pct * 0.01f);
+                b->SetColor(LerpColorS(MakeColor(0, 0, 0, 0.16f), MakeColor(1, 1, 1, 0.2f), tb));
+                rt->DrawLine(MakePt(left, cy), MakePt(right, cy), b.Get(), 4.0f, s.round_stroke.Get());
+                b->SetColor(accent);
+                rt->DrawLine(MakePt(left, cy), MakePt(thumb, cy), b.Get(), 4.0f, s.round_stroke.Get());
+                const float radius = s.drag_pct >= 0 || s.hover_zone == SET_HIT_CAPSULE_SLIDER ? 7 : 6;
+                rt->FillEllipse(MakeEllipse(thumb, cy, radius, radius), b.Get());
+                b->SetColor(HexColor(0xFFFFFF, 1.0f));
+                rt->DrawEllipse(MakeEllipse(thumb, cy, radius, radius), b.Get(), 1.25f);
+                wchar_t text[8] = {};
+                _snwprintf(text, ARRAYSIZE(text) - 1, L"%d%%", pct);
+                b->SetColor(pal.text_primary);
+                rt->DrawText(text, static_cast<UINT32>(wcslen(text)), s.fmt_sub.Get(),
+                             MakeRect(right + 11, r.top, r.right, r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+
+            const float poll_divider = s.rc_fixed.bottom > 0 ? s.rc_poll_interval.top - 2.0f :
+                (s.rc_display_mode.bottom + s.rc_poll_interval.top) * 0.5f;
+            b->SetColor(div_col);
+            rt->DrawLine(MakePt(s.rc_gen_card.left + 12.0f, poll_divider),
+                         MakePt(s.rc_gen_card.right - 12.0f, poll_divider), b.Get(), 1.0f);
             wchar_t poll_interval[40] = {};
             _snwprintf(poll_interval, ARRAYSIZE(poll_interval) - 1,
                        Tr(STR_POLL_INTERVAL_FMT), st.poll_interval_seconds);
@@ -1325,6 +1385,7 @@ static void StepSettingsAnim(SettingsState &s) {
     };
     step_val(s.auto_pos, s.auto_target, k_fast, 0.004f);
     step_val(s.upd_pos, s.upd_target, k_fast, 0.004f);
+    step_val(s.fixed_pos, GetState().capsule_fixed_pos ? 1.0f : 0.0f, k_fast, 0.004f);
     step_val(s.close_ht, (s.hover_zone == SET_HIT_CLOSE) ? 1.0f : 0.0f, k_fast, 0.004f);
     step_val(s.theme_seg_pos, s.theme_seg_target, k_seg, 0.002f);
     step_val(s.theme_blend, s.theme_blend_target, k_col, 0.002f);
@@ -1346,6 +1407,8 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
     if (PtInS(s.rc_display_mode, dx, dy)) return SET_HIT_DISPLAY_MODE;
     if (PtInS(s.rc_taskbar_monitor, dx, dy)) return SET_HIT_TASKBAR_MONITOR;
     if (PtInS(s.rc_poll_interval, dx, dy)) return SET_HIT_POLL_INTERVAL;
+    if (PtInS(s.rc_fixed, dx, dy)) return SET_HIT_CAPSULE_FIXED;
+    if (PtInS(s.rc_slider, dx, dy) && dx <= SliderRight(s) + 8) return SET_HIT_CAPSULE_SLIDER;
     for (int i = 0; i < UI_LANG_COUNT; ++i) {
         if (PtInS(s.rc_lang[i], dx, dy)) return SET_HIT_LANG_0 + i;
     }
@@ -1365,7 +1428,40 @@ static void ApplySettingsThemeSelection(SettingsState &s, ThemeMode mode) {
     StartSettingsAnim(s);
 }
 
+static void ToggleFixedPosition(SettingsState &s) {
+    const UiState &st = GetState();
+    if (st.display_mode == DISPLAY_MODE_TRAY_ONLY) return;
+    ActionSetCapsuleFixedPos(!st.capsule_fixed_pos, st.capsule_fixed_pct);
+    s.focused_hit = SET_HIT_CAPSULE_FIXED;
+    LayoutSettings(s, s.layout_limit);
+    RECT rect = {};
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (GetWindowRect(s.hwnd, &rect) &&
+        GetMonitorInfoW(MonitorFromWindow(s.hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+        const int h = static_cast<int>(ceilf(s.logical_h * s.dpi / 96.0f));
+        const int margin = MulDiv(8, s.dpi, 96);
+        LONG top = rect.top;
+        if (top + h > mi.rcWork.bottom - margin) top = mi.rcWork.bottom - margin - h;
+        if (top < mi.rcWork.top) top = mi.rcWork.top;
+        SetWindowPos(s.hwnd, nullptr, rect.left, top, rect.right - rect.left, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    RepaintSettings(s);
+    StartSettingsAnim(s);
+}
+
+static void EndPositionDrag(SettingsState &s, int pct = -1) {
+    if (s.drag_pct < 0) return;
+    s.drag_pct = -1;
+    if (GetCapture() == s.hwnd) ReleaseCapture();
+    if (pct >= 0 && pct != GetState().capsule_fixed_pct) ActionSetCapsuleFixedPos(true, pct);
+    else PreviewTaskbarPosition(-1);
+    RepaintSettings(s);
+}
+
 static void DismissSettings(SettingsState &s) {
+    EndPositionDrag(s);
     if (s.done) return;
     s.done = true;
     if (s.hwnd) {
@@ -1407,6 +1503,15 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 float scale = static_cast<float>(s->dpi) / 96.0f;
                 float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
                 float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
+                if (s->drag_pct >= 0) {
+                    const int pct = SliderPercent(*s, dx);
+                    if (pct != s->drag_pct) {
+                        s->drag_pct = pct;
+                        PreviewTaskbarPosition(pct);
+                        RepaintSettings(*s);
+                    }
+                    return 0;
+                }
                 int hz = HitTestSettings(*s, dx, dy);
                 if (hz != s->hover_zone) {
                     int prev = s->hover_zone;
@@ -1444,6 +1549,15 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
                 float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
                 int hz = HitTestSettings(*s, dx, dy);
+                if (hz == SET_HIT_CAPSULE_SLIDER) {
+                    SetCapture(hwnd);
+                    if (GetCapture() != hwnd) return 0;
+                    s->focused_hit = hz;
+                    s->drag_pct = SliderPercent(*s, dx);
+                    PreviewTaskbarPosition(s->drag_pct);
+                    RepaintSettings(*s);
+                    return 0;
+                }
                 if (hz == SET_HIT_NONE && PtInS(s->rc_header, dx, dy)) {
                     SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
                 }
@@ -1452,6 +1566,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_LBUTTONUP:
             if (s) {
+                if (s->drag_pct >= 0) {
+                    float x = static_cast<float>(static_cast<short>(LOWORD(lp))) * 96.0f / s->dpi;
+                    EndPositionDrag(*s, SliderPercent(*s, x));
+                    return 0;
+                }
                 if (s->dropdown_open && s->active_dropdown) {
                     if (GetCapture() == hwnd) ReleaseCapture();
                     DismissDropdown(*s->active_dropdown, false);
@@ -1481,6 +1600,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ShowTaskbarMonitorDropdown(*s);
                 } else if (hz == SET_HIT_POLL_INTERVAL) {
                     ShowPollIntervalDropdown(*s);
+                } else if (hz == SET_HIT_CAPSULE_FIXED) {
+                    ToggleFixedPosition(*s);
                 } else if (hz >= SET_HIT_LANG_0 && hz < SET_HIT_LANG_0 + UI_LANG_COUNT) {
                     ActionSetLanguage(static_cast<UiLanguage>(hz - SET_HIT_LANG_0));
                     RepaintSettings(*s);
@@ -1488,7 +1609,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             }
             return 0;
 
+        case WM_CANCELMODE:
+        case WM_CAPTURECHANGED:
+            if (s && s->drag_pct >= 0) EndPositionDrag(*s);
+            break;
+
         case WM_KEYDOWN:
+            if (s && s->drag_pct >= 0 && wp != VK_ESCAPE) return 0;
             if (s && wp == VK_ESCAPE) {
                 DismissSettings(*s);
                 return 0;
@@ -1501,8 +1628,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     s->focused_hit = SET_HIT_DISPLAY_MODE;
                 } else if (s->focused_hit == SET_HIT_DISPLAY_MODE && has_mon) {
                     s->focused_hit = SET_HIT_TASKBAR_MONITOR;
+                } else if (s->focused_hit == SET_HIT_TASKBAR_MONITOR) {
+                    s->focused_hit = SET_HIT_CAPSULE_FIXED;
+                } else if (s->focused_hit == SET_HIT_CAPSULE_FIXED && s->rc_slider.bottom > 0) {
+                    s->focused_hit = SET_HIT_CAPSULE_SLIDER;
                 } else if (s->focused_hit == SET_HIT_DISPLAY_MODE ||
-                           s->focused_hit == SET_HIT_TASKBAR_MONITOR) {
+                           s->focused_hit == SET_HIT_CAPSULE_FIXED ||
+                           s->focused_hit == SET_HIT_CAPSULE_SLIDER) {
                     s->focused_hit = SET_HIT_POLL_INTERVAL;
                 } else {
                     s->focused_hit = SET_HIT_NONE;
@@ -1518,7 +1650,18 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 ApplySettingsThemeSelection(*s, static_cast<ThemeMode>(idx));
                 return 0;
             }
+            if (s && s->focused_hit == SET_HIT_CAPSULE_SLIDER && s->rc_slider.bottom > 0 &&
+                (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END)) {
+                int pct = GetState().capsule_fixed_pct + (wp == VK_RIGHT ? 5 : -5);
+                ActionSetCapsuleFixedPos(true, wp == VK_HOME ? 0 : wp == VK_END ? 100 : pct);
+                RepaintSettings(*s);
+                return 0;
+            }
             if (s && (wp == VK_RETURN || wp == VK_SPACE)) {
+                if (s->focused_hit == SET_HIT_CAPSULE_FIXED) {
+                    ToggleFixedPosition(*s);
+                    return 0;
+                }
                 if (s->focused_hit >= SET_HIT_THEME_AUTO && s->focused_hit <= SET_HIT_THEME_DARK) {
                     ApplySettingsThemeSelection(*s, static_cast<ThemeMode>(s->focused_hit - SET_HIT_THEME_AUTO));
                     return 0;
@@ -1609,6 +1752,7 @@ bool ShowSettingsDialog(HWND owner) {
     bool auto_on = (st.ops.get_autostart && st.ops.get_autostart(st.backend_ctx) != 0);
     s.auto_pos = s.auto_target = auto_on ? 1.0f : 0.0f;
     s.upd_pos = s.upd_target = st.auto_check_updates ? 1.0f : 0.0f;
+    s.fixed_pos = st.capsule_fixed_pos ? 1.0f : 0.0f;
     s.theme_seg_pos = s.theme_seg_target = static_cast<float>(st.theme_mode);
     s.theme_blend = s.theme_blend_target = st.is_dark ? 1.0f : 0.0f;
 
@@ -1630,7 +1774,20 @@ bool ShowSettingsDialog(HWND owner) {
     }
 
     float max_logical_h = (static_cast<float>(mi.rcWork.bottom - mi.rcWork.top) - static_cast<float>(margin * 2)) / scale;
-    LayoutSettings(s, max_logical_h);
+    // Keep the dialog density stable as the slider opens and closes.
+    // Reserve the additional 52 + 32 logical pixels in the regular layout.
+    s.layout_limit = max_logical_h;
+    if (st.display_mode != DISPLAY_MODE_TRAY_ONLY) {
+        s.layout_limit -= 84.0f;
+        if (s.layout_limit < 1.0f) s.layout_limit = 1.0f;
+    }
+    LayoutSettings(s, s.layout_limit);
+    const float expanded_h = s.logical_h + s.slider_reserve;
+    if (s.rc_fixed.bottom > 0 && max_logical_h > 0 && expanded_h > max_logical_h) {
+        s.dpi = static_cast<UINT>(s.dpi * max_logical_h / expanded_h);
+        if (!s.dpi) s.dpi = 1;
+        scale = static_cast<float>(s.dpi) / 96.0f;
+    }
 
     int px_w = static_cast<int>(ceilf(s.logical_w * scale));
     int px_h = static_cast<int>(ceilf(s.logical_h * scale));

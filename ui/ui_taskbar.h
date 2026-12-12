@@ -18,6 +18,8 @@ bool IsTaskbarBatteryAvailable();
 bool IsTaskbarBatteryActive();
 bool TaskbarGetAnchorPoint(POINT *out_pt);
 void OnTaskbarRefreshTimer();
+/* A negative value ends the preview and uses the saved preference. */
+void PreviewTaskbarPosition(int pct);
 void OnTaskbarProbeDone();
 void ShutdownTaskbarBattery();
 

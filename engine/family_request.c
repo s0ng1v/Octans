@@ -5314,6 +5314,59 @@ int octans_proto_parse_8bitdo_ult2(const uint8_t *buf, size_t len, octans_proto_
     return 1;
 }
 
+/* ---- Leadjoy Xeno Pro / TianJian Pro (4131:830A MI_03, 2.4G) ----
+ * PR #162: author captures from device_manager_lib.dll and native Win32 probes.
+ *   request : 00 A5 08 CC 81 A1 63 0E 0C + 56 zero bytes
+ *   response: 00 A5 1A CC 83 A1 63 0E A1 65 00 A1 72 83
+ *             A2 6D 62 XX A2 73 62 00 A2 63 73 00 <sum8> + zero padding
+ *   len     = bytes from A5 through sum8 (Report ID excluded)
+ *   sum8    = (sum of bytes from A5 through the byte before sum8) & 0xFF
+ * The live path actively polls 0x0E (TX_OUTPUT_INTR, read-only, no side effects):
+ * a plain Win32 WriteFile(65B) -> ReadFile probe answers in ~10 ms with 0x1A frames,
+ * while an idle pad pushes nothing at all (15 s zero-write listen captured 0 reports).
+ * The 4131:8008 R20 receiver stays online while charging/offline but never emits
+ * 0x0E, so strict validation rejects its identity pushes, request echoes and JSON
+ * buffer-reuse mixes. */
+enum { LJ_XENO_CMD_BATTERY = 0x0Eu, LJ_XENO_RSP_LEN = 0x1Au };
+
+void octans_proto_build_leadjoy_xeno(uint8_t out65[65]) {
+    if (!out65) return;
+    memset(out65, 0, 65u);
+    out65[0] = 0x00u;                    /* Report ID */
+    out65[1] = 0xA5u; out65[2] = 0x08u;
+    out65[3] = 0xCCu; out65[4] = 0x81u; out65[5] = 0xA1u; out65[6] = 0x63u;
+    out65[7] = (uint8_t)LJ_XENO_CMD_BATTERY;
+    out65[8] = octans_crc_sum_range(out65, 1u, 7u);
+}
+
+int octans_proto_parse_leadjoy_xeno(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 2u) return 0;
+    /* Win32 ReadFile yields [RID 0x00][A5 ...]; hidapi-style buffers may start at A5. */
+    size_t s = (buf[0] == 0x00u && buf[1] == 0xA5u) ? 1u : 0u;
+    if (buf[s] != 0xA5u || s + 2u > len) return 0;
+    size_t flen = buf[s + 1u];
+    if (flen != (size_t)LJ_XENO_RSP_LEN) return 0;
+    size_t end = s + flen;               /* exclusive; checksum at end - 1 */
+    if (end > len) return 0;
+    /* Strict response: magic, command echo, fixed envelope and telemetry tag. */
+    if (buf[s + 2u] != 0xCCu || buf[s + 3u] != 0x83u ||
+        buf[s + 4u] != 0xA1u || buf[s + 5u] != 0x63u ||
+        buf[s + 6u] != (uint8_t)LJ_XENO_CMD_BATTERY ||
+        buf[s + 7u] != 0xA1u || buf[s + 8u] != 0x65u || buf[s + 9u] != 0x00u ||
+        buf[s + 10u] != 0xA1u || buf[s + 11u] != 0x72u || buf[s + 12u] != 0x83u) return 0;
+    /* TLVs: A2 6D 62 = master percent, A2 73 62 = slave, A2 63 73 = charge flag. */
+    if (buf[s + 13u] != 0xA2u || buf[s + 14u] != 0x6Du || buf[s + 15u] != 0x62u ||
+        buf[s + 17u] != 0xA2u || buf[s + 18u] != 0x73u || buf[s + 19u] != 0x62u ||
+        buf[s + 21u] != 0xA2u || buf[s + 22u] != 0x63u || buf[s + 23u] != 0x73u) return 0;
+    if (buf[end - 1u] != octans_crc_sum_range(buf, s, end - 2u)) return 0;
+    uint8_t pct = buf[s + 16u];
+    if (pct > 100u) return 0;
+    out->battery_percent = (int8_t)pct;
+    out->power_state = (pct == 100u) ? OCTANS_PWR_FULL : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_indep(const uint8_t *buf,
                              size_t len,
                              octans_proto_variant_t var,
@@ -5799,6 +5852,8 @@ int octans_proto_parse_indep(const uint8_t *buf,
         return octans_proto_parse_fantech_raigor(buf, len, out);
     case VAR_INDEP_8BITDO_ULT2:
         return octans_proto_parse_8bitdo_ult2(buf, len, out);
+    case VAR_INDEP_LEADJOY_XENO:
+        return octans_proto_parse_leadjoy_xeno(buf, len, out);
 
     default:
         return 0;
@@ -5821,6 +5876,10 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
      * exact rows when Report 0x07 is unavailable and skip legacy active fallbacks. */
     if (vid == 0x24AEu) return pid == 0x14A7u || pid == 0x46A7u || pid == 0x1462u || pid == 0x4662u;
     if (vid == 0x38B1u) return pid == 0x3419u;
+    /* Leadjoy Xeno Pro: 4131:830A MI_03 owns an exact active row; 4131:8008 is the
+     * R20 receiver that stays online with identity-only pushes while charging/offline.
+     * Neither may receive a generic wildcard probe (shared-vendor collision rule). */
+    if (vid == 0x4131u) return pid == 0x830Au || pid == 0x8008u;
     if (vid != 0x258Au) return 0;
     /* RK's CDevRKKB revisions expose no vendor battery getter. R98-RGB2.0 uses CDevG5KB. */
     switch (pid) {
@@ -6100,6 +6159,13 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_8BITDO_ULT2 &&
         (info->is_bluetooth || info->is_system_exclusive ||
          info->input_len != 64u || info->output_len != 64u)) return 0;
+    /* Leadjoy Xeno Pro: the controller's FF80:0001 MI_03 65B collection is the only one
+     * that answers 0x0E queries. Never probe the keyboard/mouse siblings or the R20
+     * receiver's identity-only collection (4131:8008). */
+    if (e->variant == VAR_INDEP_LEADJOY_XENO &&
+        (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 3 ||
+         info->usage_page != 0xFF80u || info->usage != 0x0001u ||
+         info->input_len != 65u || info->output_len != 65u || info->feature_len != 0u)) return 0;
     if (e->variant == VAR_INDEP_CHERRY_MW5500 &&
         (!is_cherry_mw5500(info) || info->is_system_exclusive || info->input_len != 65u ||
          info->output_len != 65u || info->feature_len != 9u)) return 0;
@@ -6459,6 +6525,10 @@ static void init_reading_from_entry(const proto_entry_t *e,
     r->conn = (e->flags & PROTO_F_WIRED) ? OCTANS_CONN_WIRED
             : (info->is_bluetooth ? OCTANS_CONN_BLUETOOTH : e->conn);
     r->merge_by_stable_id = e->variant == VAR_INDEP_EWEADN_S9 && info->group_key[0];
+    /* Receiver-online inference: plugging the charging cable (or powering off) makes
+     * 4131:830A MI_03 disappear while only the 4131:8008 R20 receiver stays online.
+     * Drop the card on a missed poll instead of retaining a stale percentage. */
+    if (e->variant == VAR_INDEP_LEADJOY_XENO) r->drop_when_missing = 1;
     copy_ascii_to_wide(r->brand, 32, e->brand);
     if (e->variant == VAR_ROG_OMNI_RX || e->variant == VAR_ROG_OMNI_KB) {
         copy_ascii_to_wide(r->name, 64, e->name);
@@ -9451,6 +9521,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     }
                 }
             }
+        } else if (e->variant == VAR_INDEP_LEADJOY_XENO && dev.output_len == 65u && dev.can_read) {
+            /* Captured Win32 interrupt transfer only. Do not retry over control OUT. */
+            octans_proto_build_leadjoy_xeno(req);
+            ok = hid_query_tx_ctx(&dev, 3, req, 65u, 12, 35u, 27, wrap_plain_parse,
+                                  (void *)octans_proto_parse_leadjoy_xeno, out);
         } else if (e->variant == VAR_INDEP_BEITONG_KP40 && dev.output_len >= 64u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 64u;
             memset(req, 0, olen);
@@ -10373,7 +10448,7 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
          e->variant == VAR_INDEP_ASTRO_LEGACY || e->variant == VAR_INDEP_MSI_GM41 ||
          e->variant == VAR_INDEP_MCHOSE_BLK || e->variant == VAR_INDEP_AULA_A7PRO ||
          e->variant == VAR_INDEP_NICEBOY_MW400 || e->variant == VAR_INDEP_FANTECH_RAIGOR ||
-         e->variant == VAR_INDEP_8BITDO_ULT2) &&
+         e->variant == VAR_INDEP_8BITDO_ULT2 || e->variant == VAR_INDEP_LEADJOY_XENO) &&
         !octans_proto_matches_iface(e, info)) return 0;
     /* Auto-discovery can call the old template directly after the exact query
      * times out. Do not report the PHANTOM's ACK as a battery reading. */

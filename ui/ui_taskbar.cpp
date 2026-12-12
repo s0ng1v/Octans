@@ -29,6 +29,80 @@ struct Span {
     LONG end;
 };
 
+/* #159: a missing inventory and a measured zero-width gap are distinct.
+ * Never delay a contraction. Only defer a large expansion if the previous
+ * span still fits entirely inside the new one. */
+struct SpanHistory {
+    ULONGLONG last_good = 0;
+    LONG pending = 0;
+    bool waiting = false;
+};
+
+static constexpr Span FilterSpan(SpanHistory &h, Span old, Span next, bool measured,
+                                 bool same_layout, ULONGLONG now) {
+    if (!same_layout) h = {};
+    if (!measured) {
+        h.waiting = false;
+        return h.last_good && now - h.last_good <= 3000 ? old : Span{};
+    }
+    const bool expanding = same_layout && old.end > old.first &&
+        next.first <= old.first && next.end - old.end >= 16;
+    const bool defer = expanding && (!h.waiting || h.pending != next.end);
+    h.last_good = next.end > next.first ? now : 0;
+    h.pending = next.end;
+    h.waiting = defer;
+    return defer ? old : next;
+}
+
+static constexpr bool CheckSpanFilter() {
+    SpanHistory h = {};
+    Span a = FilterSpan(h, {}, {-120, -20}, true, false, 10);
+    if (FilterSpan(h, a, {}, false, true, 760).end != -20 ||
+        FilterSpan(h, a, {}, false, true, 3011).end != 0) return false;
+    if (FilterSpan(h, a, {-120, 10}, true, true, 3100).end != -20 ||
+        FilterSpan(h, a, {-120, 10}, true, true, 3850).end != 10) return false;
+    if (FilterSpan(h, a, {-120, -60}, true, true, 3900).end != -60 ||
+        FilterSpan(h, a, {}, true, true, 4000).end != 0) return false;
+    FilterSpan(h, {}, a, true, false, 4100);
+    return FilterSpan(h, a, {}, false, false, 4200).end == 0;
+}
+static_assert(CheckSpanFilter());
+
+/* The worker already walks these gaps. Keep the usable ones so a drag
+ * can select the closest fit without another shell query. */
+struct TaskbarGaps {
+    Span items[257]; // at most one more than the 256 occupied intervals
+    size_t count;
+};
+
+static constexpr LONG PreferredEnd(Span bar, Span space, LONG extent, LONG gap,
+                                   int pct, const TaskbarGaps &gaps) {
+    if (pct < 0) return space.end - gap;
+    const LONG travel = bar.end - bar.first - extent - gap * 2;
+    const LONG desired = bar.first + gap + extent +
+        static_cast<LONG>((static_cast<long long>(travel) * pct + 50) / 100);
+    LONG best = std::clamp(desired, space.first + gap + extent, space.end - gap);
+    for (size_t i = 0; i < gaps.count; ++i) {
+        const Span g = gaps.items[i];
+        if (g.end - g.first < extent + 2 * gap) continue;
+        const LONG candidate = std::clamp(desired, g.first + gap + extent, g.end - gap);
+        const LONG dist = candidate > desired ? candidate - desired : desired - candidate;
+        if (dist < (best > desired ? best - desired : desired - best)) best = candidate;
+    }
+    return best;
+}
+
+static constexpr bool CheckPreferredEnd() {
+    constexpr TaskbarGaps gaps = {{{-900, -700}, {-500, -200}}, 2};
+    constexpr Span bar = {-1000, 0}, space = {-500, -200};
+    return PreferredEnd(bar, space, 90, 5, -1, gaps) == -205 &&
+           PreferredEnd(bar, space, 90, 5, 0, gaps) == -805 &&
+           PreferredEnd(bar, space, 90, 5, 100, gaps) == -205 &&
+           PreferredEnd(bar, space, 200, 5, 0, gaps) == -295 &&
+           PreferredEnd(bar, {-470, -370}, 90, 5, 50, {}) == -375;
+}
+static_assert(CheckPreferredEnd());
+
 struct TaskbarWidget {
     HWND window = nullptr;
     HWND tip_window = nullptr;
@@ -57,6 +131,9 @@ struct TaskbarWidget {
     UINT dpi = 0;
     bool vertical = false;
 
+    int preview_pct = -1;
+    TaskbarGaps cached_gaps = {};
+    SpanHistory span_history = {};
     bool cached_space_valid = false;
     Span cached_space = {};
     HWND cached_space_bar = nullptr;
@@ -85,6 +162,8 @@ struct TaskbarWidget {
 
     uint64_t probe_res_gen = 0;
     bool probe_res_valid = false;
+    bool probe_res_measured = false;
+    TaskbarGaps probe_res_gaps = {};
     Span probe_res_space = {};
     HWND probe_res_bar = nullptr;
     RECT probe_res_bar_rect = {};
@@ -165,7 +244,8 @@ static Span FindClassicSpaceOnWorker(
     AccessibleObjectFromWindowFn acc_fn,
     HWND task_list,
     const RECT &bar,
-    bool vertical
+    bool vertical,
+    bool &measured
 ) {
     if (!acc_fn || !task_list) return {};
     RECT task_list_rect = {};
@@ -193,6 +273,7 @@ static Span FindClassicSpaceOnWorker(
         }
     }
     if (count > 0 && valid_items == 0) return {};
+    measured = true;
     return gap;
 }
 
@@ -200,7 +281,9 @@ static Span FindModernSpaceOnWorker(
     ComPtr<IUIAutomation> &automation,
     HWND taskbar,
     const RECT &bar,
-    bool vertical
+    bool vertical,
+    bool &measured,
+    TaskbarGaps &gaps
 ) {
     if (!automation && FAILED(CoCreateInstance(__uuidof(CUIAutomation), nullptr,
         CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation), automation.PutVoid()))) {
@@ -266,9 +349,11 @@ static Span FindModernSpaceOnWorker(
     LONG first = full.first;
     for (size_t i = 0; i <= used; ++i) {
         LONG end = i < used ? occupied[i].first : full.end;
+        if (end > first) gaps.items[gaps.count++] = { first, end };
         if (end - first >= best.end - best.first) best = { first, end };
         if (i < used) first = std::max(first, occupied[i].end);
     }
+    measured = true;
     return best;
 }
 
@@ -312,6 +397,8 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID) {
             if (stop) break;
             if (!bar) continue;
 
+            TaskbarGaps gaps = {};
+            bool measured = false;
             Span space = {};
             if (classic_list) {
                 if (!oleacc_mod) {
@@ -322,10 +409,10 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID) {
                     }
                 }
                 if (acc_fn) {
-                    space = FindClassicSpaceOnWorker(acc_fn, classic_list, bar_rect, vertical);
+                    space = FindClassicSpaceOnWorker(acc_fn, classic_list, bar_rect, vertical, measured);
                 }
             } else {
-                space = FindModernSpaceOnWorker(automation, bar, bar_rect, vertical);
+                space = FindModernSpaceOnWorker(automation, bar, bar_rect, vertical, measured, gaps);
             }
 
             bool post = false;
@@ -334,6 +421,8 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID) {
             if (!g_widget.probe_stop && gen == g_widget.probe_req_gen) {
                 g_widget.probe_res_gen = gen;
                 g_widget.probe_res_space = space;
+                g_widget.probe_res_measured = measured;
+                g_widget.probe_res_gaps = gaps;
                 g_widget.probe_res_bar = bar;
                 g_widget.probe_res_bar_rect = bar_rect;
                 g_widget.probe_res_vertical = vertical;
@@ -892,6 +981,7 @@ static void RefreshWidget(bool notify_availability_change, bool trigger_probe);
 static void HideForFullscreen() {
     if (g_widget.hidden_by_fullscreen) return;
     g_widget.hidden_by_fullscreen = true;
+    g_widget.span_history = {};
     /* A probe started before entry can complete after exit. Discard its
      * generation so it cannot replace the last usable non-fullscreen span. */
     AcquireSRWLockExclusive(&g_widget.probe_lock);
@@ -940,6 +1030,7 @@ static void HideUnavailableWidget(bool prev_available, bool notify_availability_
     g_widget.available = false;
     g_widget.has_layout = false;
     g_widget.hidden_by_fullscreen = false;
+    g_widget.span_history = {};
     HideCapsuleTooltip();
     if (g_widget.window) {
         ShowWindow(g_widget.window, SW_HIDE);
@@ -999,6 +1090,10 @@ static void RefreshWidget(bool notify_availability_change, bool trigger_probe) {
                           g_widget.cached_space_bar == bar &&
                           EqualRect(&g_widget.cached_space_bar_rect, &bar_rect) &&
                           g_widget.cached_space_vertical == vertical;
+    if (g_widget.has_layout && g_widget.dpi != dpi) {
+        g_widget.cached_space_valid = false;
+        cached_matches = false;
+    }
     if (trigger_probe || !cached_matches) {
         RequestAsyncProbe(bar, classic_list, bar_rect, vertical);
     }
@@ -1017,13 +1112,18 @@ static void RefreshWidget(bool notify_availability_change, bool trigger_probe) {
     }
 
     LONG extent = static_cast<LONG>(visible) * (cell + gap) - gap;
+    const UiState &st = GetState();
+    int pct = g_widget.preview_pct;
+    if (pct < 0 && st.capsule_fixed_pos) pct = st.capsule_fixed_pct;
+    const LONG anchor = PreferredEnd(AlongTaskbar(bar_rect, vertical), space, extent,
+                                     gap, pct, g_widget.cached_gaps);
     RECT bounds = {};
     if (vertical) {
         LONG x = bar_rect.left + (thickness - cell_w) / 2;
-        bounds = { x, space.end - gap - extent, x + cell_w, space.end - gap };
+        bounds = { x, anchor - extent, x + cell_w, anchor };
     } else {
         LONG y = bar_rect.top + (thickness - cell_h) / 2;
-        bounds = { space.end - gap - extent, y, space.end - gap, y + cell_h };
+        bounds = { anchor - extent, y, anchor, y + cell_h };
     }
 
     int icon_px = MulDiv(17, dpi, 96);
@@ -1230,6 +1330,11 @@ void OnTaskbarRefreshTimer() {
     RefreshWidget(true, true);
 }
 
+void PreviewTaskbarPosition(int pct) {
+    g_widget.preview_pct = pct;
+    if (g_widget.window && g_widget.cached_space_valid) RefreshWidget(true, false);
+}
+
 void OnTaskbarProbeDone() {
     const UiState &st = GetState();
     if (st.display_mode == DISPLAY_MODE_TRAY_ONLY || !g_widget.window) return;
@@ -1237,7 +1342,14 @@ void OnTaskbarProbeDone() {
     bool applied = false;
     AcquireSRWLockExclusive(&g_widget.probe_lock);
     if (g_widget.probe_res_valid && g_widget.probe_res_gen == g_widget.probe_req_gen) {
-        g_widget.cached_space = g_widget.probe_res_space;
+        const bool same = g_widget.has_layout && g_widget.cached_space_valid &&
+            g_widget.cached_space_bar == g_widget.probe_res_bar &&
+            g_widget.cached_space_vertical == g_widget.probe_res_vertical &&
+            EqualRect(&g_widget.cached_space_bar_rect, &g_widget.probe_res_bar_rect);
+        g_widget.cached_space = FilterSpan(g_widget.span_history, g_widget.cached_space,
+            g_widget.probe_res_space, g_widget.probe_res_measured, same, GetTickCount64());
+        if (g_widget.probe_res_measured) g_widget.cached_gaps = g_widget.probe_res_gaps;
+        else if (!same) g_widget.cached_gaps.count = 0;
         g_widget.cached_space_bar = g_widget.probe_res_bar;
         g_widget.cached_space_bar_rect = g_widget.probe_res_bar_rect;
         g_widget.cached_space_vertical = g_widget.probe_res_vertical;
@@ -1286,6 +1398,8 @@ void ShutdownTaskbarBattery() {
     g_widget.cached_space = {};
     g_widget.cached_space_bar = nullptr;
     g_widget.cached_space_bar_rect = {};
+    g_widget.preview_pct = -1;
+    g_widget.cached_gaps.count = 0;
     g_widget.cached_space_vertical = false;
     g_widget.mouse_tracked = false;
     g_widget.hover_index = -1;
