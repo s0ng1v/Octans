@@ -299,25 +299,55 @@ static int poll_sc900(octans_engine_t *eng, const proto_entry_t *entry,
     return 1;
 }
 
-static int poll_w8k(octans_engine_t *eng, const proto_entry_t *entry,
-                    const octans_hid_info_t *info, int manual, octans_proto_reading_t *out) {
+static octans_w8k_session_t *find_persistent_session(octans_engine_t *eng,
+                                                   const wchar_t *path) {
     octans_w8k_session_t *session = NULL;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_w8k_session_t *slot = &eng->w8k_sessions[i];
-        if (wcscmp(slot->path, info->path) == 0) {
+        if (wcscmp(slot->path, path) == 0) {
             session = slot;
             break;
         }
         if (!slot->path[0] && !session) session = slot;
     }
-    if (!session) return 0;
+    if (!session) return NULL;
     if (!session->path[0]) {
-        wcsncpy(session->path, info->path, 511);
+        wcsncpy(session->path, path, 511);
         session->path[511] = L'\0';
     }
     session->seen = 1;
+    return session;
+}
+
+static void close_persistent_session(octans_engine_t *eng, const wchar_t *path) {
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        octans_w8k_session_t *slot = &eng->w8k_sessions[i];
+        if (slot->path[0] && wcscmp(slot->path, path) == 0) {
+            octans_hid_close(&slot->dev);
+            memset(slot, 0, sizeof(*slot));
+            return;
+        }
+    }
+}
+
+static int poll_w8k(octans_engine_t *eng, const proto_entry_t *entry,
+                    const octans_hid_info_t *info, int manual, octans_proto_reading_t *out) {
+    octans_w8k_session_t *session = find_persistent_session(eng, info->path);
+    if (!session) return 0;
     if (!octans_proto_poll_bytech_w8k(entry, info, &session->dev, &session->latest,
                                       &session->initialized, manual)) {
+        return 0;
+    }
+    *out = session->latest;
+    return 1;
+}
+
+static int poll_by_fa09(octans_engine_t *eng, const proto_entry_t *entry,
+                        const octans_hid_info_t *info, int manual, octans_proto_reading_t *out) {
+    octans_w8k_session_t *session = find_persistent_session(eng, info->path);
+    if (!session) return 0;
+    if (!octans_proto_poll_by_fa09(entry, info, &session->dev, &session->latest,
+                                   &session->initialized, manual)) {
         return 0;
     }
     *out = session->latest;
@@ -713,6 +743,12 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                                             !(g_protocols[p].flags & PROTO_F_WIRED) &&
                                             octans_proto_is_incott_mouse(info);
             int is_w8k = (g_protocols[p].variant == VAR_KB_BYTECH_W8K && !(g_protocols[p].flags & PROTO_F_WIRED));
+            int is_by_fa09 = (g_protocols[p].variant == VAR_KB_MCHOSE_BY &&
+                              !(g_protocols[p].flags & PROTO_F_WIRED) &&
+                              !info->is_bluetooth &&
+                              info->vid == 0x3554u && info->pid == 0xFA09u &&
+                              info->usage_page == 0xFF02u && info->usage == 0x0002u &&
+                              info->input_len == 20u && info->output_len == 20u);
             int is_barracuda = (g_protocols[p].variant == VAR_RAZER_BARRACUDA_X_RACE);
             int ok = 0;
             if (is_barracuda) {
@@ -728,6 +764,17 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                 }
             } else if (is_w8k) {
                 ok = poll_w8k(eng, &g_protocols[p], info, manual, &r);
+            } else if (is_by_fa09) {
+                ok = poll_by_fa09(eng, &g_protocols[p], info, manual, &r);
+                if (pass == 0 && octans_proto_is_cx_fa09_receiver(info)) {
+                    if (ok) {
+                        dead_group_remove(eng->dead_fa09_groups, eng->dead_fa09_next_ms,
+                                          eng->dead_fa09_fails, info->group_key);
+                    } else {
+                        close_persistent_session(eng, info->path);
+                        fa09_failed[i] = 1;
+                    }
+                }
             } else {
                 ok = octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
                                                  eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
@@ -752,7 +799,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                     break;
                 }
             }
-            if (!ok && !is_sc900 && !is_w8k && !is_barracuda && !is_incott_wireless_feature) continue;
+            if (!ok && !is_sc900 && !is_w8k && !is_by_fa09 && !is_barracuda && !is_incott_wireless_feature) continue;
             if (ok) {
                 /* Refine mouse/keyboard kind on generic wildcard rows using sibling HID collections & product string */
                 if (is_wild &&

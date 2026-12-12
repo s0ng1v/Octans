@@ -182,6 +182,8 @@ void octans_proto_build_mchose_g7max(uint8_t report_id, uint8_t out64[64]);
 int octans_proto_parse_mchose_g7max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
+int octans_proto_parse_mchose_by_event(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, int *out_connected);
 int octans_proto_is_b87_feature(const uint8_t *buf, size_t len);
 void octans_proto_build_leobog_20b(uint8_t out20[20]);
 int octans_proto_parse_leobog_20b(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -211,6 +213,12 @@ int octans_proto_poll_bytech_w8k(const proto_entry_t *e,
                                  octans_proto_reading_t *latest,
                                  int *initialized,
                                  int manual);
+int octans_proto_poll_by_fa09(const proto_entry_t *e,
+                              const octans_hid_info_t *info,
+                              octans_hid_dev_t *dev,
+                              octans_proto_reading_t *latest,
+                              int *initialized,
+                              int manual);
 void octans_proto_build_darmoshark_nordic(int wireless, uint8_t out64[64]);
 int octans_proto_parse_darmoshark_nordic(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_darmoshark_telink(uint8_t opcode, uint8_t out21[21]);
