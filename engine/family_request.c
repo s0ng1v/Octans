@@ -5316,9 +5316,12 @@ int octans_proto_parse_8bitdo_ult2(const uint8_t *buf, size_t len, octans_proto_
  *             A2 6D 62 XX A2 73 62 00 A2 63 73 00 <sum8> + zero padding
  *   len     = bytes from A5 through sum8 (Report ID excluded)
  *   sum8    = (sum of bytes from A5 through the byte before sum8) & 0xFF
- * 0x0E is also a ~5 s periodic push, hence TX_LISTEN with zero writes. The 4131:8008
- * R20 receiver stays online while charging/offline but never emits 0x0E, so strict
- * validation rejects its identity pushes, request echoes and JSON buffer-reuse mixes. */
+ * The live path actively polls 0x0E (TX_OUTPUT_INTR, read-only, no side effects):
+ * a plain Win32 WriteFile(65B) -> ReadFile probe answers in ~10 ms with 0x1A frames,
+ * while an idle pad pushes nothing at all (15 s zero-write listen captured 0 reports).
+ * The 4131:8008 R20 receiver stays online while charging/offline but never emits
+ * 0x0E, so strict validation rejects its identity pushes, request echoes and JSON
+ * buffer-reuse mixes. */
 enum { LJ_XENO_CMD_BATTERY = 0x0Eu, LJ_XENO_RSP_LEN = 0x1Au };
 
 void octans_proto_build_leadjoy_xeno(uint8_t out65[65]) {
@@ -5868,7 +5871,7 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
      * exact rows when Report 0x07 is unavailable and skip legacy active fallbacks. */
     if (vid == 0x24AEu) return pid == 0x14A7u || pid == 0x46A7u || pid == 0x1462u || pid == 0x4662u;
     if (vid == 0x38B1u) return pid == 0x3419u;
-    /* Leadjoy Xeno Pro: 4131:830A MI_03 owns an exact passive row; 4131:8008 is the
+    /* Leadjoy Xeno Pro: 4131:830A MI_03 owns an exact active row; 4131:8008 is the
      * R20 receiver that stays online with identity-only pushes while charging/offline.
      * Neither may receive a generic wildcard probe (shared-vendor collision rule). */
     if (vid == 0x4131u) return pid == 0x830Au || pid == 0x8008u;
@@ -6930,11 +6933,6 @@ static int run_passive_listen_live(const proto_entry_t *e,
     /* GM41 only pushes telemetry while the mouse moves; one longer listen covers a quiet desk. */
     if (e->family == FAM_INDEP && e->variant == VAR_INDEP_MSI_GM41 && dur < 2000u) {
         dur = 2000u;
-    }
-    /* Leadjoy Xeno Pro pushes one 0x0E telemetry frame per ~5.05 s (zero-write TX_LISTEN):
-     * wait out one full heartbeat period plus margin. Returns as soon as a valid frame arrives. */
-    if (e->variant == VAR_INDEP_LEADJOY_XENO && dur < 5400u) {
-        dur = 5400u;
     }
     ULONGLONG deadline = GetTickCount64() + (ULONGLONG)dur;
     while (GetTickCount64() < deadline) {
@@ -9484,6 +9482,13 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     }
                 }
             }
+        } else if (e->variant == VAR_INDEP_LEADJOY_XENO && dev.output_len >= 65u && dev.can_read) {
+            /* Beitong-style active poll: one read-only 0x0E Output report per scan is
+             * enough for the ~10 ms TLV reply, so the card shows up on every scan with
+             * no vendor driver running and no need to wake the controller. */
+            octans_proto_build_leadjoy_xeno(req);
+            ok = hid_query_out_parse(&dev, req, 65u, 12, 35u, 27,
+                                     octans_proto_parse_leadjoy_xeno, out);
         } else if (e->variant == VAR_INDEP_BEITONG_KP40 && dev.output_len >= 64u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 64u;
             memset(req, 0, olen);

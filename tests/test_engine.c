@@ -10399,13 +10399,17 @@ static void test_eweadn_smart875(void) {
 
 /* ---- Leadjoy (动感指尖) 天剑Pro / Xeno Pro, 2.4G (4131:830A MI_03) ----
  * ALL byte arrays below are REAL frames from the official device_manager_lib.dll,
- * captured with a native hid_write / hid_read_timeout hook and by zero-write
- * passive Win32 ReadFile listens. Sources (all in build/):
+ * captured with a native hid_write / hid_read_timeout hook, by zero-write
+ * passive Win32 ReadFile listens, and by a plain Win32 active 0x0E poll
+ * (%TEMP%\octans-re\active_probe.py, active_probe_out.txt). Sources (all in build/):
  *   hid_frames.log, hid_states.log, hid_charging.log, hid_reconnect.log,
  *   hid_charging_errors.log, hid_full.log, hid_full_transition.log;
  *   plus %TEMP%\octans-re\passive_830a.txt.
  * Frames are stored with the Win32 Report ID 0x00 prefix; a test pads them to
- * the 65-byte length that octans_hid_read_input() actually returns. */
+ * the 65-byte length that octans_hid_read_input() actually returns.
+ * The active poll proved an idle pad pushes nothing (15 s passive listen = 0
+ * reports) but answers a 65B 0x0E Output report in ~10 ms, so the row uses
+ * TX_OUTPUT_INTR (Beitong KP40-style) instead of TX_LISTEN. */
 
 /* Nine real cmd=0x0E telemetry frames (78/80/82/84/85/87/88/90/92 %).
  * No real 100 % frame exists: at full charge the controller is on the wired /
@@ -10531,7 +10535,10 @@ static void test_leadjoy_xeno_pro(void) {
      * part of the guard, so an under-specified interface is never claimed. */
     ASSERT_EQ_INT(-1, first_matching_variant(0x4131u, 0x830Au, 0xFF80u, 0x0001u, 3));
     ASSERT_EQ_INT((int)FAM_INDEP, (int)e->family);
-    ASSERT_EQ_INT((int)TX_LISTEN, (int)e->tx);
+    ASSERT_EQ_INT((int)TX_OUTPUT_INTR, (int)e->tx);
+    /* octans_proto_query_iface_ex() routes TX_LISTEN / PASSIVE_ONLY to the passive
+     * runner; this row must reach run_feature_or_output_live() on every scan. */
+    ASSERT_EQ_INT(0, (int)(e->tx == TX_LISTEN || (e->flags & PROTO_F_PASSIVE_ONLY)));
     ASSERT_EQ_INT((int)OCTANS_DEV_GAMEPAD, (int)e->kind);
     ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)e->conn);
     ASSERT_EQ_INT(0x00, (int)octans_dec8(e->report_id, 5u));
@@ -10540,9 +10547,9 @@ static void test_leadjoy_xeno_pro(void) {
     ASSERT_EQ_INT(0xFF80u, (int)octans_dec16(e->usage_page, 3u));
     ASSERT_EQ_INT(0x0001u, (int)octans_dec16(e->usage, 4u));
     ASSERT_EQ_INT(3, (int)e->interface_num);
-    ASSERT_TRUE((e->flags & PROTO_F_PASSIVE_ONLY) != 0);
+    ASSERT_TRUE((e->flags & PROTO_F_PASSIVE_ONLY) == 0);
     ASSERT_TRUE((e->flags & PROTO_F_FORCE_NAME) != 0);
-    ASSERT_TRUE((e->flags & PROTO_F_DRAIN_FIRST) == 0);
+    ASSERT_TRUE((e->flags & PROTO_F_DRAIN_FIRST) != 0);
 
     {   /* Each field of the real collection is mandatory: no sibling or receiver collision. */
         octans_hid_info_t bad = info; bad.pid = 0x8008u;
@@ -10599,6 +10606,30 @@ static void test_leadjoy_xeno_pro(void) {
     { int zeros = 1;
       for (size_t i = 9; i < 65u; ++i) if (req[i] != 0u) zeros = 0;
       ASSERT_EQ_INT(1, zeros); }
+
+    /* ---- 2b. Active-poll round trip (plain Win32, no vendor driver) ----
+     * active_probe.py writes the builder's 65B frame to 4131:830A MI_03 and reads
+     * back a 65B [RID 0][A5 1A ...] reply in ~10 ms. The 80 % reply below is the
+     * exact captured frame, so the live runner's request/parse pair is covered. */
+    {
+        uint8_t out65[65];
+        octans_proto_build_leadjoy_xeno(out65);
+        ASSERT_EQ_INT(65, (int)sizeof(out65));
+        ASSERT_EQ_INT(0, memcmp(out65, lj_xeno_req, sizeof(lj_xeno_req)));
+        { int zeros = 1;
+          for (size_t i = 9; i < 65u; ++i) if (out65[i] != 0u) zeros = 0;
+          ASSERT_EQ_INT(1, zeros); }
+        lj_xeno_pad(buf, lj_xeno_bat80, sizeof(lj_xeno_bat80));
+        ASSERT_EQ_INT(0x6Cu, (int)buf[26]);            /* 80 + 0x1C, real sum8 */
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_leadjoy_xeno(buf, 65u, &r));
+        ASSERT_EQ_INT(80, (int)r.battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)r.power_state);
+        ASSERT_EQ_INT(0, (int)r.offline);              /* active reply => online */
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_indep(buf, 65u, VAR_INDEP_LEADJOY_XENO, &r));
+        ASSERT_EQ_INT(80, (int)r.battery_percent);
+    }
 
     /* ---- 3. Parser on REAL hardware/driver frames: 9 battery levels ---- */
     {

@@ -449,8 +449,8 @@ void octans_proto_build_8bitdo_ult2(uint8_t out64[64]);
 int octans_proto_parse_8bitdo_ult2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 /* ---- Leadjoy Xeno Pro (天剑Pro): 65B A5/CC83 TLV telemetry on 4131:830A MI_03 ---- */
-/* The 0x0E frame is a ~5 s periodic push, so the live path is zero-write TX_LISTEN;
- * the builder only mirrors the official DLL's read-only GetBatteryLevel request. */
+/* The live path actively sends the official DLL's read-only GetBatteryLevel (0x0E)
+ * request via TX_OUTPUT_INTR and strictly validates the ~10 ms TLV reply. */
 void octans_proto_build_leadjoy_xeno(uint8_t out65[65]);
 int octans_proto_parse_leadjoy_xeno(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 

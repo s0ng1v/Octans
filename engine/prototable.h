@@ -2765,13 +2765,16 @@ const proto_entry_t g_protocols[] = {
      TX_FEATURE, 0x26, 32, 0x21, CURVE_NONE, PROTO_F_DRAIN_FIRST),
     /* Leadjoy (动感指尖) 天剑Pro / Xeno Pro, 2.4G via the R20 receiver.
      * 4131:830A MI_03 is the controller's vendor collection (FF80:0001, 65B, RID 0).
-     * The official DLL's cmd=0x0E frame is ALSO a ~5 s periodic push, so TX_LISTEN
-     * needs zero writes. 4131:8008 is the R20 receiver: it stays online while the
+     * The official DLL polls cmd=0x0E (GetBatteryLevel) with a 65B Output report;
+     * the controller answers in ~10 ms with the A5 1A ... TLV frame. Sending that
+     * same read-only request actively is what makes the card appear on every scan
+     * without waking the pad or running the vendor driver (same strategy as the
+     * Beitong KP40 row). 4131:8008 is the R20 receiver: it stays online while the
      * controller charges / is powered off, but pushes only identity frames, never 0x0E.
      * Force the table name because the HID product string is the generic "Hid Gamepade". */
     OCTANS_PROTO("Leadjoy", "Leadjoy Xeno Pro (TianJian Pro)", 0x4131, 0x830A, 0xFF80, 0x0001, 3,
      OCTANS_DEV_GAMEPAD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LEADJOY_XENO,
-     TX_LISTEN, 0x00, 65, 0x00, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
+     TX_OUTPUT_INTR, 0x00, 65, 0x00, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
 };
 
 const size_t g_protocols_count = sizeof(g_protocols) / sizeof(g_protocols[0]);
