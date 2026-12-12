@@ -335,6 +335,10 @@ struct UiState {
     int custom_panel_x = 0;
     int custom_panel_y = 0;
 
+    /* Preferred location, left/top (0) to right/bottom (100). */
+    bool capsule_fixed_pos = false;
+    int capsule_fixed_pct = 100;
+
     /* Lightweight daily background version check (read-only, user-toggleable) */
     bool auto_check_updates = false;
     uint64_t last_update_check_sec = 0;
@@ -447,6 +451,7 @@ void ActionSetPollIntervalSeconds(int seconds);
 void ActionSetThemeMode(ThemeMode mode);
 void ActionSetDisplayMode(BatteryDisplayMode mode);
 void ActionSetTaskbarDisplay(const wchar_t *display);
+void ActionSetCapsuleFixedPos(bool enabled, int pct);
 void ActionTaskbarLeftClick(int anchor_x, int anchor_y);
 void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id);
 void ActionTaskbarAvailabilityChanged();
