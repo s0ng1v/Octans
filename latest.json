@@ -1,9 +1,9 @@
 {
-  "version": "2.1.6",
-  "notes": "Octans v2.1.6 更新：修复 2.4G 接收器（3554:FA09）首口失败便跳过整组、永久静默导致 F99 Pro / G75 Pro 等键盘读不到电量的问题，改为整组试完才退避、手动刷新可立即重试；修复有线 258A:010C 误静默；新增 EWEADN X23SE 官方 AA 30 电量帧（#147）；设置手动浅色/深色同步任务栏图标与胶囊；面板下拉框开关修复。",
-  "sha256": "6F63E24973697AE75A4F94C47EC07D7ADA6981B9506CDEDC07D9643A7BC6B401",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe",
+  "version": "2.1.7",
+  "notes": "Octans v2.1.7 新增任务栏位置调节、电量轮询间隔和设置里的「工单」入口，支持动感指尖天剑 Pro 2.4G 电量显示。修复全屏时电量胶囊遮挡、左移及右键后消失的问题，减少珂芝 K98 和因科特 G24 的重复查询。",
+  "sha256": "276C17B93D9BFD6DCA04AD42ED8883D6C57291E2C7F8E5F9FDAD458E95FA51EE",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.7/Octans-Setup-v2.1.7.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.7/Octans-Setup-v2.1.7.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

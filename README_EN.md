@@ -17,15 +17,15 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe"><b>Download (v2.1.6)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.7/Octans-Setup-v2.1.7.exe"><b>Download (v2.1.7)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.7/Octans-Setup-v2.1.7.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe"><img alt="Download v2.1.6" src="https://img.shields.io/badge/download-v2.1.6-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.7/Octans-Setup-v2.1.7.exe"><img alt="Download v2.1.7" src="https://img.shields.io/badge/download-v2.1.7-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -57,26 +57,28 @@
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v2.1.6.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v2.1.7.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.6.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.6.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.7.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.7/Octans-Setup-v2.1.7.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.7.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.7/Octans-Setup-v2.1.7.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
-Installer **2.44 MiB** (2,560,493 bytes) · App **595.5 KiB** · CLI **260.0 KiB**.
+Installer **2.49 MiB** (2,610,764 bytes) · App **724 KiB** · CLI **276 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
 > 2. Right-click any device card or tray icon to pin it to the taskbar, rename it inline, configure low-battery alerts, switch its **device icon** (Mouse / Keyboard / Headset / Earbuds / Gamepad / Stylus / Speaker), and customize style or size.
 > 3. Open **Settings** from the menu footer to configure launch at login, appearance theme (Auto / Light / Dark), tray/taskbar display mode (including monitor selection), automatic update checks, and interface language (6 languages); open **About Octans → Check for Updates** anytime to verify and install updates with SHA-256 verification.
-> 4. To report a device issue, connect the device and open **Octans 设备诊断 (Diagnostics)** from the Windows Start menu. You can also double-click `Octans-Diagnostics.cmd` in the install folder. When Notepad opens, press Ctrl+A, Ctrl+C, then Ctrl+V in the issue.
+> 4. Change the battery polling interval in **Settings** (default 15 seconds). When taskbar display is on, enable custom positioning and drag the slider to preview the placement. Release to save. Battery indicators move out of the way of other icons.
+> 5. Open **Settings → Support ticket** to request device support, report a bug, or suggest a feature. Review and submit the issue on GitHub. Paste the copied diagnostics into the issue when prompted.
+> 6. To collect diagnostics separately, connect the device and open **Octans 设备诊断 (Diagnostics)** from the Windows Start menu. You can also double-click `Octans-Diagnostics.cmd` in the install folder. When Notepad opens, press Ctrl+A, Ctrl+C, then Ctrl+V in the issue.
 
 ---
 
 ## Supported Brands & Devices
 
-Supports wireless mice, keyboards, headsets, and gamepads from **110+ mainstream brands** (**115 named brand protocols** + 5 ODM platforms + standard HID / Bluetooth / Apple BLE / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
+Supports wireless mice, keyboards, headsets, and gamepads from **110+ mainstream brands** (**116 named brand protocols** + 5 ODM platforms + standard HID / Bluetooth / Apple BLE / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
 
 | Brand | Supported Devices & Popular Models |
 |---|---|
@@ -95,7 +97,7 @@ Supports wireless mice, keyboards, headsets, and gamepads from **110+ mainstream
 | **Xiaomi / VALKYRIE / RAWM / CHAOS / EWEADN / Darmoshark / Delux / Inphic / AJAZZ / Dareu / Redragon / ELECOM / Niceboy / Fantech** | **Xiaomi Wireless Mouse 4 Pro**; **VALKYRIE VK75 / VK99 keyboards & VK M3 Pro / M3 Lite / M3 / M1 / M2 / M5 / M7 Pro mice**; **RAWM SA-MH01 / MH01 Pro / SH01 / ES21**; **CHAOS M1 / M1 PRO / M2 PRO / M3 PRO**; **EWEADN A5 / A5 Pro / A5 Ultra / Smart875 / X23 Pro / X23 SE / S9 series (2.4G & wired, including the `103D` receiver) / H2**; Darmoshark M3 V2 (8K receiver) / M3 / M3S / M2 / M5 / N3 / N5; **Delux M618XSD / M800 Pro / M900 Pro+**; **Inphic IN10 / In9 Pro / KP 8K / M9 (2.4G)**; AJAZZ **AJ199 / AJ159NL P NearLink** / AJ179 / AK820 / **AK992**; **Dareu A98 / A955 / A950** / A900; Redragon **M690 PRO / K1NG M999** / M991 / M918; **ELECOM BlueLED**; **XIBERIA K03S (2.4G / Wireless 7.1) / CROCIRIS X7 / X7 Pro Max / Ultra Max / DARKRIM SHADOW / Zebronics**; **Niceboy MW400 / Fantech Raigor III** |
 | **Machenike / ThundeRobot / INCOTT / Attack Shark / Bloody / Royal Kludge & Bytech 916** | Machenike L8 MAX / **L7 Arctic · L7 Mix**, ThundeRobot **ML903 NearLink** / ML9 mini / X7s Pro·Max·Ultra; INCOTT **G23 Pro** / G23 / G24 / Ghero / Zero; Attack Shark X11 / X3 / **X3 Max** / X6 / R1; A4Tech Bloody SG5 Pro 8K; **Royal Kludge (RK R65 / RK987 / R87 Pro V2 (2.4G) / R98Pro V2 / M87)** & Bytech 916 tri-mode keyboards (VGN V98Pro V3 / V87 V2 / V108, GravaStar) |
 | **TOGAR / HP** | **TOGAR T9 / T9 2.0 / T9-TFT / T9 RGB** keyboards (wired) and the **HP Engineer 1** mouse (2.4G) |
-| **Controllers & Bluetooth Peripherals** | **Flydigi** Vader 2/3/4/5 Pro · Apex 3/4/5/6 · Direwolf 2/4, **GameSir Super Nova (T4 Nova Pro) / Tarantula Pro (T3 Pro) / Cyclone 2 / Nova 2 Lite / G7 Pro / G7 Pro 8K PC (Nioh 3 Edition)**, **Beitong KP40D / KunPeng**, **Sony PlayStation DualSense / Edge (PS5 USB+BT) & DualShock 4 (PS4 USB+BT+Official Wireless Adapter)**, **NVIDIA SHIELD**, **Amazon Luna**, **SInput (ProGCC etc.)**, Xbox / XInput ecosystem, 8BitDo, Nintendo Switch Pro / Joy-Con, Steam Controller; plus most standard Bluetooth mice, keyboards, and headsets |
+| **Controllers & Bluetooth Peripherals** | **Leadjoy Xeno Pro (TianJian Pro, 2.4 GHz)**, **Flydigi** Vader 2/3/4/5 Pro · Apex 3/4/5/6 · Direwolf 2/4, **GameSir Super Nova (T4 Nova Pro) / Tarantula Pro (T3 Pro) / Cyclone 2 / Nova 2 Lite / G7 Pro / G7 Pro 8K PC (Nioh 3 Edition)**, **Beitong KP40D / KunPeng**, **Sony PlayStation DualSense / Edge (PS5 USB+BT) & DualShock 4 (PS4 USB+BT+Official Wireless Adapter)**, **NVIDIA SHIELD**, **Amazon Luna**, **SInput (ProGCC etc.)**, Xbox / XInput ecosystem, 8BitDo, Nintendo Switch Pro / Joy-Con, Steam Controller; plus most standard Bluetooth mice, keyboards, and headsets |
 
 See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) for the detailed device list and hardware verification notes (in Chinese).
 
@@ -108,7 +110,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**595.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**260.0 KiB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**724 KiB**, and the standalone CLI `octans-cli.exe` is ~**276 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout
@@ -122,7 +124,7 @@ cli/        Standalone headless CLI tool (list --json, test-rule, probe --dump)
 include/    Stable C ABI headers and version definitions
 assets/     Octans brand visual assets and multi-DPI icons
 installer/  Inno Setup script and one-click packaging script
-tests/      Unit tests covering protocol parsing, table lookup, deduplication & ABI (4568 assertions)
+tests/      Unit tests covering protocol parsing, table lookup, deduplication & ABI (5299 assertions)
 ```
 
 ### Build from Source
@@ -130,10 +132,10 @@ tests/      Unit tests covering protocol parsing, table lookup, deduplication & 
 Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 for packaging):
 
 ```powershell
-# Build CLI, run all 4568 unit test assertions, and build build\Octans.exe
+# Build CLI, run all 5299 unit test assertions, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.6.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.7.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo
