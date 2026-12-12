@@ -173,6 +173,29 @@ void DrawMoreIcon(
     float radius
 );
 
+/* Speech-bubble feedback glyph used by the Settings row. */
+void DrawFeedbackGlyph(
+    ID2D1RenderTarget *rt,
+    ID2D1Brush *brush,
+    ID2D1StrokeStyle *round_cap_style,
+    float cx, float cy,
+    float half_size
+);
+
+/* Shared orbital spinner (formerly private to the About sheet). */
+void DrawOrbitalSpinner(
+    ID2D1Factory *factory,
+    ID2D1RenderTarget *rt,
+    float cx, float cy,
+    float radius,
+    float angle_deg,
+    const D2D1_COLOR_F &track_col,
+    const D2D1_COLOR_F &arc_col,
+    float stroke_w,
+    ID2D1SolidColorBrush *brush,
+    ID2D1StrokeStyle *stroke_style
+);
+
 } /* namespace octans_ui */
 
 #endif /* OCTANS_UI_GLYPHS_H */

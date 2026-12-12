@@ -19,7 +19,7 @@ extern "C" {
  * - UI -> Backend callbacks (octans_backend_ops_t) must return quickly without blocking
  *   the UI render/message thread on HID I/O; backend dispatches async work internally.
  */
-#define OCTANS_UI_API_VERSION 2
+#define OCTANS_UI_API_VERSION 3
 
 /** Peripheral category used by UI to render device vector glyphs. */
 typedef enum octans_device_kind {
@@ -76,6 +76,16 @@ typedef struct octans_device_view {
     uint8_t reserved_pad[3];           /**< Keeps the struct word-aligned for future additions. */
 } octans_device_view_t;
 
+/** One read-only diagnostic request queued from the UI feedback window. */
+typedef struct octans_diag_request {
+    uint32_t struct_size;
+    wchar_t brand_hint[48];
+    wchar_t model_hint[64];
+    uint8_t conn_hint;   /**< 0 unknown, 1 2.4G, 2 Bluetooth, 3 Wired. */
+    uint8_t kind;        /**< 0 device adaptation, 1 bug report. */
+    uint8_t reserved[2];
+} octans_diag_request_t;
+
 /** Callbacks provided by the backend for UI-initiated actions. */
 typedef struct octans_backend_ops {
     void (*request_refresh)(void *ctx);
@@ -84,6 +94,8 @@ typedef struct octans_backend_ops {
     int (*set_autostart)(void *ctx, int enabled);
     int (*get_autostart)(void *ctx);
     void (*request_quit)(void *ctx);
+    /** Non-blocking: returns 0 when queued, -1 when another diagnostic is running. */
+    int (*request_diagnostics)(void *ctx, const octans_diag_request_t *req);
 } octans_backend_ops_t;
 
 /** Initialize UI subsystem and tray integration. Returns 0 on success, non-zero on error. */
@@ -107,6 +119,10 @@ void octans_ui_hide_panel(void);
 
 /** Notify UI when system light/dark theme changes (1 = dark, 0 = light). */
 void octans_ui_on_theme_changed(int is_dark_mode);
+
+/** Backend worker calls this with a finished UTF-8 diagnostic report.
+ *  status is 0 on success and negative on failure. The UI copies the report. */
+void octans_ui_on_diagnostics_ready(int status, const char *utf8_report, size_t len);
 
 #ifdef __cplusplus
 }

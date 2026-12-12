@@ -3,6 +3,7 @@
 #include "ui_i18n.h"
 #include "ui_theme.h"
 #include "ui_fonts.h"
+#include "ui_glyphs.h"
 #include <mmsystem.h>
 #include <stdio.h>
 
@@ -30,8 +31,17 @@ enum SettingsHit : int {
     SET_HIT_LANG_2,
     SET_HIT_LANG_3,
     SET_HIT_LANG_4,
-    SET_HIT_LANG_5
+    SET_HIT_LANG_5,
+    SET_HIT_FEEDBACK
 };
+
+static HMONITOR g_pending_feedback_monitor = nullptr;
+
+HMONITOR ConsumePendingFeedbackMonitor() {
+    HMONITOR m = g_pending_feedback_monitor;
+    g_pending_feedback_monitor = nullptr;
+    return m;
+}
 
 struct SettingsState {
     HWND hwnd = nullptr;
@@ -45,6 +55,7 @@ struct SettingsState {
     DropdownPopupState *active_dropdown = nullptr;
     int open_dropdown_hit = SET_HIT_NONE;
     bool close_parent_chain = false;
+    bool open_feedback = false;
     bool done = false;
     bool mouse_tracked = false;
     int focused_hit = SET_HIT_NONE;
@@ -84,6 +95,7 @@ struct SettingsState {
     D2D1_RECT_F rc_poll_interval = {};
     D2D1_RECT_F rc_lang_card = {};
     D2D1_RECT_F rc_lang[UI_LANG_COUNT] = {};
+    D2D1_RECT_F rc_feedback_row = {};
 
     ComPtr<ID2D1Factory> d2d_factory;
     ComPtr<ID2D1DCRenderTarget> rt;
@@ -117,7 +129,7 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     s.logical_w = w;
 
     bool show_monitor = (GetState().display_mode != DISPLAY_MODE_TRAY_ONLY);
-    float normal_h = show_monitor ? 590.0f : 500.0f;
+    float normal_h = show_monitor ? 650.0f : 560.0f;
     bool compact = (max_logical_h > 0.0f && normal_h > max_logical_h);
 
     float header_h = compact ? 38.0f : 46.0f;
@@ -197,7 +209,11 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
         s.rc_lang[i] = MakeRect(x0, y0, x0 + cell_w, y0 + cell_h);
     }
 
-    s.logical_h = y + card_h + (compact ? 10.0f : 16.0f);
+    float fb_y = y + card_h + (compact ? 10.0f : 16.0f);
+    float fb_h = compact ? 38.0f : 44.0f;
+    s.rc_feedback_row = MakeRect(card_l, fb_y, card_r, fb_y + fb_h);
+
+    s.logical_h = s.rc_feedback_row.bottom + (compact ? 10.0f : 16.0f);
 }
 
 static bool EnsureSettingsResources(SettingsState &s) {
@@ -1207,14 +1223,16 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                         b.Get(), 1.0f
                     );
                 }
-                float dd_title_t = ((r.bottom - r.top) >= 43.0f) ? (r.top + 6.0f) : (r.top + 3.0f);
-                float dd_val_t   = ((r.bottom - r.top) >= 43.0f) ? (r.top + 24.0f) : (r.top + 20.0f);
+                // Centre the two text rows together around the chevron.
+                const float dd_mid = (r.top + r.bottom) * 0.5f;
+                const float dd_title_t = dd_mid - 19.0f;
+                const float dd_val_t = dd_mid - 1.0f;
                 b->SetColor(pal.text_primary);
                 rt->DrawText(title, static_cast<UINT32>(wcslen(title)), s.fmt_item.Get(),
                              MakeRect(r.left + 10.0f, dd_title_t, r.right - 28.0f, dd_title_t + 19.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 b->SetColor(is_open ? accent : pal.text_muted);
                 rt->DrawText(value, static_cast<UINT32>(wcslen(value)), s.fmt_sub.Get(),
-                             MakeRect(r.left + 10.0f, dd_val_t, r.right - 28.0f, r.bottom - 2.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                             MakeRect(r.left + 10.0f, dd_val_t, r.right - 28.0f, dd_val_t + 18.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 float arrow_x = r.right - 16.0f;
                 float arrow_y = (r.top + r.bottom) * 0.5f;
                 float dir = is_open ? -1.0f : 1.0f;
@@ -1325,6 +1343,39 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 b->SetColor(active ? accent : (hov ? pal.text_primary : pal.text_secondary));
                 rt->DrawText(lname, static_cast<UINT32>(wcslen(lname)), s.fmt_pill.Get(), lr, b.Get());
             }
+
+            /* Support ticket entry card */
+            {
+                draw_card(s.rc_feedback_row);
+                bool fb_hov = (s.hover_zone == SET_HIT_FEEDBACK);
+                if (fb_hov) {
+                    b->SetColor(row_hov);
+                    rt->FillRoundedRectangle(
+                        MakeRoundedRect(MakeRect(s.rc_feedback_row.left + 2.0f, s.rc_feedback_row.top + 2.0f,
+                                                 s.rc_feedback_row.right - 2.0f, s.rc_feedback_row.bottom - 2.0f),
+                                        8.0f, 8.0f), b.Get());
+                }
+                if (s.focused_hit == SET_HIT_FEEDBACK) {
+                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, 0.85f));
+                    rt->DrawRoundedRectangle(
+                        MakeRoundedRect(MakeRect(s.rc_feedback_row.left + 1.5f, s.rc_feedback_row.top + 1.5f,
+                                                 s.rc_feedback_row.right - 1.5f, s.rc_feedback_row.bottom - 1.5f),
+                                        8.5f, 8.5f), b.Get(), 1.2f);
+                }
+                float fcy = (s.rc_feedback_row.top + s.rc_feedback_row.bottom) * 0.5f;
+                b->SetColor(accent);
+                DrawFeedbackGlyph(rt, b.Get(), s.round_stroke.Get(), s.rc_feedback_row.left + 22.0f, fcy, 6.6f);
+                b->SetColor(fb_hov ? pal.text_primary : pal.text_secondary);
+                const wchar_t *fb_txt = Tr(STR_SETTINGS_FEEDBACK);
+                rt->DrawText(fb_txt, static_cast<UINT32>(wcslen(fb_txt)), s.fmt_item.Get(),
+                             MakeRect(s.rc_feedback_row.left + 40.0f, s.rc_feedback_row.top,
+                                      s.rc_feedback_row.right - 30.0f, s.rc_feedback_row.bottom),
+                             b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                float ax = s.rc_feedback_row.right - 16.0f + (fb_hov ? 2.0f : 0.0f);
+                b->SetColor(fb_hov ? pal.text_primary : pal.text_muted);
+                rt->DrawLine(MakePt(ax - 2.5f, fcy - 4.0f), MakePt(ax + 1.5f, fcy), b.Get(), 1.35f, s.round_stroke.Get());
+                rt->DrawLine(MakePt(ax + 1.5f, fcy), MakePt(ax - 2.5f, fcy + 4.0f), b.Get(), 1.35f, s.round_stroke.Get());
+            }
         }
 
         HRESULT hr = rt->EndDraw();
@@ -1412,6 +1463,7 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
     for (int i = 0; i < UI_LANG_COUNT; ++i) {
         if (PtInS(s.rc_lang[i], dx, dy)) return SET_HIT_LANG_0 + i;
     }
+    if (PtInS(s.rc_feedback_row, dx, dy)) return SET_HIT_FEEDBACK;
     return SET_HIT_NONE;
 }
 
@@ -1605,6 +1657,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 } else if (hz >= SET_HIT_LANG_0 && hz < SET_HIT_LANG_0 + UI_LANG_COUNT) {
                     ActionSetLanguage(static_cast<UiLanguage>(hz - SET_HIT_LANG_0));
                     RepaintSettings(*s);
+                } else if (hz == SET_HIT_FEEDBACK) {
+                    s->open_feedback = true;
+                    s->close_parent_chain = true;
+                    g_pending_feedback_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    DismissSettings(*s);
                 }
             }
             return 0;
@@ -1636,6 +1693,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                            s->focused_hit == SET_HIT_CAPSULE_FIXED ||
                            s->focused_hit == SET_HIT_CAPSULE_SLIDER) {
                     s->focused_hit = SET_HIT_POLL_INTERVAL;
+                } else if (s->focused_hit == SET_HIT_POLL_INTERVAL) {
+                    s->focused_hit = SET_HIT_FEEDBACK;
                 } else {
                     s->focused_hit = SET_HIT_NONE;
                 }
@@ -1676,6 +1735,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 }
                 if (s->focused_hit == SET_HIT_POLL_INTERVAL) {
                     ShowPollIntervalDropdown(*s);
+                    return 0;
+                }
+                if (s->focused_hit == SET_HIT_FEEDBACK) {
+                    s->open_feedback = true;
+                    s->close_parent_chain = true;
+                    g_pending_feedback_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    DismissSettings(*s);
                     return 0;
                 }
             }

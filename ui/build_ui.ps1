@@ -11,6 +11,51 @@ $ObjDir  = Join-Path $OutDir "obj_ui"
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 New-Item -ItemType Directory -Force -Path $ObjDir | Out-Null
+$GenDir = Join-Path $OutDir "gen"
+New-Item -ItemType Directory -Force -Path $GenDir | Out-Null
+
+# Feedback direct-channel credentials (same rules as build.ps1).
+$fbToken = $env:OCTANS_FB_TOKEN
+$fbSecret = $env:OCTANS_FB_SECRET
+$fbEnvFile = Join-Path $RootDir ".secrets\feedback.env"
+if (Test-Path $fbEnvFile) {
+    foreach ($line in (Get-Content $fbEnvFile -Encoding UTF8)) {
+        if ($line -match '^\s*(?:OCTANS_FB_)?TOKEN\s*=\s*(.+?)\s*$') { if (-not $fbToken) { $fbToken = $matches[1] } }
+        elseif ($line -match '^\s*(?:OCTANS_FB_)?SECRET\s*=\s*(.+?)\s*$') { if (-not $fbSecret) { $fbSecret = $matches[1] } }
+    }
+}
+$fbHeader = Join-Path $GenDir "octans_fb_blob.h"
+if ($fbToken -and $fbSecret) {
+    $rawBytes = [System.Text.Encoding]::UTF8.GetBytes("$fbToken|$fbSecret")
+    $fbKey = Get-Random -Minimum 1 -Maximum 255
+    $obf = foreach ($b in $rawBytes) {
+        $x = $b -bxor $fbKey
+        (($x -shl 3) -bor ($x -shr 5)) -band 0xFF
+    }
+    $arr = ($obf | ForEach-Object { "0x{0:X2}" -f $_ }) -join ", "
+    $keyStr = "0x{0:X2}" -f $fbKey
+    $content = @"
+#ifndef OCTANS_FB_BLOB_GENERATED
+#define OCTANS_FB_BLOB_GENERATED 1
+static const unsigned char kFbBlob[] = { $arr };
+static const unsigned int kFbBlobLen = $($rawBytes.Length);
+static const unsigned char kFbBlobKey = $keyStr;
+#endif
+"@
+    Set-Content -Path $fbHeader -Value $content -Encoding ASCII
+    Write-Host "[feedback] direct channel: ENABLED" -ForegroundColor Green
+} else {
+    $content = @"
+#ifndef OCTANS_FB_BLOB_GENERATED
+#define OCTANS_FB_BLOB_GENERATED 1
+static const unsigned char kFbBlob[] = { 0 };
+static const unsigned int kFbBlobLen = 0;
+static const unsigned char kFbBlobKey = 0;
+#endif
+"@
+    Set-Content -Path $fbHeader -Value $content -Encoding ASCII
+    Write-Host "[feedback] direct channel: DISABLED" -ForegroundColor Yellow
+}
 
 # Locate LLVM-MinGW (UCRT) clang++ toolchain
 $ClangExe = $null
@@ -69,7 +114,8 @@ $CommonFlags = @(
     "-DWIN32_LEAN_AND_MEAN",
     "-DNOMINMAX",
     "-I$RootDir\include",
-    "-I$UiDir"
+    "-I$UiDir",
+    "-I$GenDir"
 )
 
 if ($DebugBuild) {
@@ -89,6 +135,8 @@ $LibSources = @(
     "ui_rename_dlg.cpp",
     "ui_updater.cpp",
     "ui_about_dlg.cpp",
+    "ui_feedback_dlg.cpp",
+    "ui_feedback_send.cpp",
     "ui_settings_dlg.cpp",
     "ui_menu.cpp",
     "ui_panel.cpp",

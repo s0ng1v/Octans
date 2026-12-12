@@ -8,6 +8,7 @@
 #include "ui_menu.h"
 #include "ui_rename_dlg.h"
 #include "ui_about_dlg.h"
+#include "ui_feedback_dlg.h"
 #include "ui_updater.h"
 #include "octans_version.h"
 #include <stdio.h>
@@ -359,6 +360,7 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"Language", GetLanguageCode(g_state.language), ini);
     _snwprintf(buf, 31, L"%llu", static_cast<unsigned long long>(g_state.last_update_check_sec));
     WritePrivateProfileStringW(L"UI", L"LastUpdateCheckSec", buf, ini);
+
 
     char pins_u8[1024] = {};
     size_t pos = 0;
@@ -1392,6 +1394,10 @@ void ActionSetLanguage(UiLanguage lang) {
     }
 }
 
+void ActionShowFeedbackWindow(HMONITOR monitor) {
+    ShowFeedbackWindow(monitor);
+}
+
 void ActionShowAboutDialog() {
     HWND owner = PanelIsVisible() ? PanelGetHwnd() : g_state.host_hwnd;
     g_state.modal_open = true;
@@ -1697,6 +1703,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 bool dark = (wp != 0);
                 g_state.is_dark = dark;
                 PanelOnThemeChanged(dark);
+                FeedbackOnThemeChanged(dark);
             }
             TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
             return 0;
@@ -1726,6 +1733,15 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_TASKBAR_PROBE_DONE:
             OnTaskbarProbeDone();
             return 0;
+
+        case WM_APP_DIAG_READY: {
+            char *report = reinterpret_cast<char *>(lp);
+            if (report) {
+                FeedbackOnDiagnosticsReady(static_cast<int>(wp), report, strlen(report));
+                HeapFree(GetProcessHeap(), 0, report);
+            }
+            return 0;
+        }
 
         case WM_SETTINGCHANGE: {
             if (lp && wcscmp(reinterpret_cast<const wchar_t *>(lp), L"ImmersiveColorSet") == 0) {
@@ -1889,6 +1905,7 @@ extern "C" void octans_ui_shutdown(void) {
         g_bg_update_thread = nullptr;
     }
 
+    FeedbackShutdown();
     TrayShutdown();
     PanelShutdown();
     FontsShutdown();
@@ -1955,6 +1972,27 @@ extern "C" void octans_ui_hide_panel(void) {
     }
 }
 
+extern "C" void octans_ui_on_diagnostics_ready(int status, const char *utf8_report, size_t len) {
+    using namespace octans_ui;
+    UiState &st = GetState();
+    if (!st.initialized || !st.host_hwnd) return;
+    if (len > 256u * 1024u) len = 256u * 1024u;
+    char *copy = (char *)HeapAlloc(GetProcessHeap(), 0, len + 1u);
+    if (!copy) return;
+    if (utf8_report && len) memcpy(copy, utf8_report, len);
+    copy[len] = '\0';
+
+    if (GetCurrentThreadId() == st.ui_thread_id) {
+        FeedbackOnDiagnosticsReady(status, copy, len);
+        HeapFree(GetProcessHeap(), 0, copy);
+    } else {
+        if (!PostMessageW(st.host_hwnd, WM_APP_DIAG_READY,
+                          static_cast<WPARAM>(status), reinterpret_cast<LPARAM>(copy))) {
+            HeapFree(GetProcessHeap(), 0, copy);
+        }
+    }
+}
+
 extern "C" void octans_ui_on_theme_changed(int is_dark_mode) {
     using namespace octans_ui;
     UiState &st = GetState();
@@ -1964,6 +2002,7 @@ extern "C" void octans_ui_on_theme_changed(int is_dark_mode) {
         if (st.theme_mode == THEME_MODE_SYSTEM) {
             st.is_dark = (is_dark_mode != 0);
             PanelOnThemeChanged(st.is_dark);
+            FeedbackOnThemeChanged(st.is_dark);
         }
         TraySyncAll(st.devices, st.device_count, st.pinned_ids, st.pinned_count, st.tray_style, st.tray_scale);
     } else if (st.host_hwnd) {

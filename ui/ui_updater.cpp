@@ -439,6 +439,73 @@ static bool HttpGetToBuffer(WinHttpApi &api, const wchar_t *url, char *out_buf, 
     return ok;
 }
 
+bool UpdaterHttpGetToBuffer(const wchar_t *url, char *out_buf, size_t max_bytes, size_t *out_len) {
+    WinHttpApi api;
+    if (!api.Load()) return false;
+    return HttpGetToBuffer(api, url, out_buf, max_bytes, out_len);
+}
+
+int HttpPostJsonSync(const wchar_t *url, const char *body, size_t body_len,
+                     char *resp, size_t resp_cap, size_t *resp_len) {
+    if (resp && resp_cap) resp[0] = '\0';
+    if (resp_len) *resp_len = 0;
+    if (!url || !url[0] || !body || body_len == 0) return -1;
+
+    WinHttpApi api;
+    if (!api.Load()) return -1;
+
+    wchar_t host[256] = {};
+    wchar_t path[1024] = {};
+    WinHttpUrlComponents uc = {};
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = 255;
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = 1023;
+    if (!api.CrackUrl(url, 0, 0, &uc)) return -1;
+
+    bool is_https = (uc.nScheme == 2);
+    HINTERNET hSes = api.Open(L"Octans/" OCTANS_VERSION_WSTR, kWinHttpAccessAutomaticProxy, nullptr, nullptr, 0);
+    if (!hSes) hSes = api.Open(L"Octans/" OCTANS_VERSION_WSTR, kWinHttpAccessDefaultProxy, nullptr, nullptr, 0);
+    if (!hSes) return -1;
+
+    api.SetTimeouts(hSes, 4000, 4000, 6000, 8000);
+    int status = 0;
+    HINTERNET hCon = api.Connect(hSes, host, uc.nPort, 0);
+    if (hCon) {
+        HINTERNET hReq = api.OpenRequest(hCon, L"POST", path[0] ? path : L"/",
+                                         nullptr, nullptr, nullptr,
+                                         is_https ? kWinHttpFlagSecure : 0);
+        if (hReq) {
+            const wchar_t *hdrs = L"Content-Type: application/json; charset=utf-8\r\n";
+            BOOL sent = api.SendRequest(hReq, hdrs, static_cast<DWORD>(wcslen(hdrs)),
+                                        const_cast<char *>(body), static_cast<DWORD>(body_len),
+                                        static_cast<DWORD>(body_len), 0);
+            if (sent && api.ReceiveResponse(hReq, nullptr)) {
+                DWORD code = 0, clen = sizeof(code);
+                api.QueryHeaders(hReq, kWinHttpQueryStatusCode | kWinHttpQueryFlagNumber,
+                                 nullptr, &code, &clen, nullptr);
+                status = static_cast<int>(code);
+                if (resp && resp_cap > 1) {
+                    size_t total = 0;
+                    DWORD avail = 0;
+                    while (total + 1u < resp_cap) {
+                        DWORD want = static_cast<DWORD>((resp_cap - 1u - total > 2048u) ? 2048u : (resp_cap - 1u - total));
+                        if (!api.ReadData(hReq, resp + total, want, &avail) || avail == 0) break;
+                        total += avail;
+                    }
+                    resp[total] = '\0';
+                    if (resp_len) *resp_len = total;
+                }
+            }
+            api.CloseHandle(hReq);
+        }
+        api.CloseHandle(hCon);
+    }
+    api.CloseHandle(hSes);
+    return status;
+}
+
 static bool HttpDownloadToFile(
     WinHttpApi &api,
     const wchar_t *url,

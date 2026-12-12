@@ -5,6 +5,7 @@
 #include "ui_fonts.h"
 #include "ui_panel.h"
 #include "ui_settings_dlg.h"
+#include "ui_feedback_dlg.h"
 #include <stdio.h>
 
 namespace octans_ui {
@@ -1659,12 +1660,16 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     case HIT_SETTINGS: {
                         m->child_modal_open = true;
                         bool close_all = ShowSettingsDialog(hwnd);
+                        HMONITOR feedback_monitor = ConsumePendingFeedbackMonitor();
                         m->submodal_closed_ms = GetTickCount64();
                         m->child_modal_open = false;
                         if (close_all) {
                             DismissMenu(*m, true);
                             if (PanelIsVisible()) {
                                 PanelHide();
+                            }
+                            if (feedback_monitor) {
+                                ShowFeedbackWindow(feedback_monitor);
                             }
                             break;
                         }

@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "octans_core.h"
+#include "diag.h"
 #include "../core/bluetooth.h"
 #include "../core/hid_dev.h"
 #include "../core/hid_enum.h"
@@ -131,6 +132,11 @@ static void init_ini_path(wchar_t out_path[MAX_PATH], wchar_t out_devices_path[M
         wcscpy(out_path, L"octans.ini");
         wcscpy(out_devices_path, L"devices.ini");
     }
+}
+
+int octans_diag_cache_ready(const octans_engine_t *eng, size_t *loaded_rules) {
+    if (loaded_rules) *loaded_rules = eng ? eng->user_rule_count : 0;
+    return eng && eng->initial_poll_done;
 }
 
 static void load_user_rules(octans_engine_t *eng) {
@@ -1270,22 +1276,22 @@ int octans_engine_quit_requested(const octans_engine_t *eng) {
     return eng ? eng->quit_requested : 0;
 }
 
-static void print_hex_line(FILE *out, const uint8_t *data, size_t len) {
+static void print_hex_line_tb(octans_textbuf_t *tb, const uint8_t *data, size_t len) {
     size_t limit = len > 48 ? 48 : len;
     for (size_t i = 0; i < limit; ++i) {
-        fprintf(out, "%02X ", data[i]);
+        octans_tb_printf(tb, "%02X ", data[i]);
     }
-    if (len > limit) fprintf(out, "...");
+    if (len > limit) octans_tb_printf(tb, "...");
 }
 
-int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
-    if (!out) out = stdout;
+int octans_probe_run_tb(const octans_probe_opts_t *opts, octans_textbuf_t *tb) {
+    if (!tb) return OCTANS_ERR_INVALID_ARG;
     const octans_probe_opts_t def = {1, 0, 1, 0};
     const octans_probe_opts_t *o = opts ? opts : &def;
 
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     size_t n = octans_hid_enumerate(ifaces, OCTANS_MAX_HID_IFACES);
-    fprintf(out, "Octans HID Probe: %zu interface(s) enumerated\n", n);
+    octans_tb_printf(tb, "Octans HID Probe: %zu interface(s) enumerated\n", n);
 
     for (size_t i = 0; i < n; ++i) {
         const octans_hid_info_t *it = &ifaces[i];
@@ -1293,7 +1299,7 @@ int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
         octans_wide_to_utf8(it->product, prod, sizeof(prod));
         octans_wide_to_utf8(it->manufacturer, mfr, sizeof(mfr));
 
-        fprintf(out,
+        octans_tb_printf(tb,
                 "[%02zu] VID=%04X PID=%04X MI=%02d UP=%04X:%04X IN=%u OUT=%u FEAT=%u %s%s MFR=\"%s\" PROD=\"%s\"\n",
                 i,
                 (unsigned)it->vid,
@@ -1317,7 +1323,7 @@ int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
                              it->input_len > 0) ? 1 : 0;
             if (octans_hid_open(it->path, 0, want_read, &dev) == 0) {
                 if (o->dump_caps) {
-                    octans_hid_dump_caps(&dev, out);
+                    octans_hid_dump_caps_tb(&dev, tb);
                 }
                 if (o->raw_feature_dump && dev.feature_len > 0) {
                     uint8_t feat_buf[256];
@@ -1328,9 +1334,9 @@ int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
 
                     for (size_t k = 0; k < rcount; ++k) {
                         if (octans_hid_get_feature(&dev, seen_rids[k], feat_buf, flen) >= 0) {
-                            fprintf(out, "    FEAT[0x%02X] (%zuB): ", (unsigned)seen_rids[k], flen);
-                            print_hex_line(out, feat_buf, flen);
-                            fprintf(out, "\n");
+                            octans_tb_printf(tb, "    FEAT[0x%02X] (%zuB): ", (unsigned)seen_rids[k], flen);
+                            print_hex_line_tb(tb, feat_buf, flen);
+                            octans_tb_printf(tb, "\n");
                         }
                     }
                 }
@@ -1338,9 +1344,9 @@ int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
                     uint8_t in_buf[128];
                     int rn = octans_hid_read_input(&dev, in_buf, sizeof(in_buf), 120);
                     if (rn > 0) {
-                        fprintf(out, "    PASSIVE_IN (%dB): ", rn);
-                        print_hex_line(out, in_buf, (size_t)rn);
-                        fprintf(out, "\n");
+                        octans_tb_printf(tb, "    PASSIVE_IN (%dB): ", rn);
+                        print_hex_line_tb(tb, in_buf, (size_t)rn);
+                        octans_tb_printf(tb, "\n");
                     }
                 }
                 octans_hid_close(&dev);
@@ -1351,23 +1357,30 @@ int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
     if (o->include_bluetooth) {
         octans_bt_battery_t bts[OCTANS_MAX_BT_DEVICES];
         size_t bt_n = octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
-        fprintf(out, "\nOctans Bluetooth Probe: %zu device(s) with DEVPKEY_Bluetooth_Battery\n", bt_n);
+        octans_tb_printf(tb, "\nOctans Bluetooth Probe: %zu device(s) with DEVPKEY_Bluetooth_Battery\n", bt_n);
         for (size_t i = 0; i < bt_n; ++i) {
             char name_u8[192];
             octans_wide_to_utf8(bts[i].name, name_u8, sizeof(name_u8));
-            fprintf(out, "  [BT %zu] name=\"%s\" batt=%d%% ble=%d hf=%d cod=0x%06X",
+            octans_tb_printf(tb, "  [BT %zu] name=\"%s\" batt=%d%% ble=%d hf=%d cod=0x%06X",
                     i, name_u8, (int)bts[i].battery_percent, bts[i].is_ble,
                     bts[i].is_handsfree, (unsigned)bts[i].class_of_device);
             if (!o->redact_instance_ids) {
                 char id_u8[256];
                 octans_wide_to_utf8(bts[i].instance_id, id_u8, sizeof(id_u8));
-                fprintf(out, " id=%s", id_u8);
+                octans_tb_printf(tb, " id=%s", id_u8);
             }
-            fputc('\n', out);
+            octans_tb_printf(tb, "\n");
         }
     }
 
     return OCTANS_OK;
+}
+
+int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
+    if (!out) out = stdout;
+    octans_textbuf_t tb;
+    octans_tb_init(&tb, NULL, 0, out);
+    return octans_probe_run_tb(opts, &tb);
 }
 
 int octans_probe_dump(int raw_feature_dump, FILE *out) {

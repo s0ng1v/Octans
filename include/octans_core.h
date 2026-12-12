@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include "octans_ui_api.h"
+#include "octans_textbuf.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,6 +38,11 @@ typedef struct octans_probe_opts {
     int include_bluetooth; /**< Include SetupDi Bluetooth battery scan. */
     int redact_instance_ids; /**< Omit Bluetooth instance IDs from shareable output. */
 } octans_probe_opts_t;
+
+typedef struct octans_diag_opts octans_diag_opts_t;
+int octans_engine_collect_diagnostics(octans_engine_t *eng,
+                                      const octans_diag_opts_t *opts,
+                                      char *buf, size_t cap);
 
 /** Optional callback signature matching octans_ui_on_devices_changed(). */
 typedef void (*octans_ui_notify_fn)(const octans_device_view_t *devices, size_t count);
@@ -98,6 +104,9 @@ int octans_probe_dump(int raw_feature_dump, FILE *out);
 
 /** Run probe with explicit options struct. */
 int octans_probe_run(const octans_probe_opts_t *opts, FILE *out);
+
+/** Same probe output written through an in-memory or FILE text buffer. */
+int octans_probe_run_tb(const octans_probe_opts_t *opts, octans_textbuf_t *tb);
 
 #ifdef __cplusplus
 }

@@ -166,6 +166,114 @@ static uint32_t resolve_usb_parent_hash(DEVINST dev_inst) {
     return 0u;
 }
 
+static uint32_t fnv1a_bytes(const unsigned char *data, size_t len) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= data[i];
+        h *= 16777619u;
+    }
+    return h ? h : 1u;
+}
+
+static uint32_t fnv1a_wide(const wchar_t *s) {
+    uint32_t h = 2166136261u;
+    for (const wchar_t *p = s; p && *p; ++p) {
+        uint16_t c = (uint16_t)*p;
+        h ^= (uint8_t)(c & 0xFFu);
+        h *= 16777619u;
+        h ^= (uint8_t)((c >> 8) & 0xFFu);
+        h *= 16777619u;
+    }
+    return h ? h : 1u;
+}
+
+/* DEVPROPKEY values (avoids depending on devpkey.h symbol availability). */
+static const DEVPROPKEY kPropContainerId = {
+    { 0x8C7ED206u, 0x3F8Au, 0x4827u, { 0xB3, 0xAB, 0xAE, 0x9E, 0x1F, 0xAE, 0xFC, 0x6C } }, 2
+};
+static const DEVPROPKEY kPropDeviceParent = {
+    { 0x4340A6C5u, 0x93FAu, 0x4706u, { 0x97, 0x2C, 0x7B, 0x64, 0x80, 0x08, 0xA5, 0xA7 } }, 8
+};
+static const DEVPROPKEY kPropHardwareIds = {
+    { 0xA45C254Eu, 0xDF1Cu, 0x4EFDu, { 0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0 } }, 3
+};
+
+static int get_iface_prop(const wchar_t *path, const DEVPROPKEY *key, DEVPROPTYPE *type,
+                          void *buf, ULONG *size) {
+    if (!path || !key || !buf || !size) return -1;
+    CONFIGRET cr = CM_Get_Device_Interface_PropertyW(path, key, type, (PBYTE)buf, size, 0);
+    return (cr == CR_SUCCESS) ? 0 : -1;
+}
+
+int octans_hid_query_topology(const wchar_t *path, octans_hid_topology_t *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    strcpy(out->bus, "unknown");
+    if (!path) return -1;
+    out->is_bluetooth = path_is_bluetooth(path);
+    strcpy(out->bus, out->is_bluetooth ? "Bluetooth" : "USB");
+
+    /* Container id groups every interface of one physical peripheral. */
+    GUID container = {};
+    DEVPROPTYPE ptype = 0;
+    ULONG psize = sizeof(container);
+    if (get_iface_prop(path, &kPropContainerId, &ptype, &container, &psize) == 0 &&
+        ptype == DEVPROP_TYPE_GUID) {
+        out->container_hash = fnv1a_bytes((const unsigned char *)&container, sizeof(container));
+    }
+
+    /* Parent USB/BT node gives VID/PID/REV without ever printing the path. */
+    wchar_t parent[512] = {};
+    ptype = 0;
+    psize = sizeof(parent);
+    if (get_iface_prop(path, &kPropDeviceParent, &ptype, &parent, &psize) == 0 &&
+        ptype == DEVPROP_TYPE_STRING && parent[0]) {
+        parent[511] = L'\0';
+        parse_hex4_after(parent, L"vid_", &out->parent_vid);
+        if (!out->parent_vid) parse_hex4_after(parent, L"vid&", &out->parent_vid);
+        parse_hex4_after(parent, L"pid_", &out->parent_pid);
+        if (!out->parent_pid) parse_hex4_after(parent, L"pid&", &out->parent_pid);
+        parse_hex4_after(parent, L"rev_", &out->parent_rev);
+        if (!out->container_hash) out->container_hash = fnv1a_wide(parent);
+
+        DEVINST parent_inst = 0;
+        if (!out->parent_rev &&
+            CM_Locate_DevNodeW(&parent_inst, parent, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS) {
+            wchar_t hwids[1024] = {};
+            DEVPROPTYPE htype = 0;
+            ULONG hsize = sizeof(hwids);
+            if (CM_Get_DevNode_PropertyW(parent_inst, &kPropHardwareIds, &htype,
+                                         (PBYTE)hwids, &hsize, 0) == CR_SUCCESS) {
+                hwids[1023] = L'\0';
+                parse_hex4_after(hwids, L"rev_", &out->parent_rev);
+            }
+        }
+    }
+
+    if (!out->parent_vid || !out->parent_pid) {
+        if (!out->parent_vid) {
+            if (!parse_hex4_after(path, L"vid_", &out->parent_vid)) {
+                parse_hex4_after(path, L"vid&", &out->parent_vid);
+            }
+        }
+        if (!out->parent_pid) {
+            if (!parse_hex4_after(path, L"pid_", &out->parent_pid)) {
+                parse_hex4_after(path, L"pid&", &out->parent_pid);
+            }
+        }
+    }
+    if (!out->container_hash) {
+        /* Last-resort stable grouping without exposing the raw path. */
+        char key[512];
+        octans_wide_to_utf8(path, key, sizeof(key));
+        for (size_t i = 0; key[i]; ++i) {
+            if (key[i] == '#' || key[i] == '&') key[i] = '|';
+        }
+        out->container_hash = fnv1a_bytes((const unsigned char *)key, strlen(key));
+    }
+    return 0;
+}
+
 static void append_group_key_tag(char *out, size_t out_cap, uint32_t usb_hash) {
     if (!out || out_cap < 10u || usb_hash == 0u) return;
     char tag[10];

@@ -1508,4 +1508,78 @@ void DrawQuasarDualArcs(
     }
 }
 
+void DrawFeedbackGlyph(
+    ID2D1RenderTarget *rt,
+    ID2D1Brush *brush,
+    ID2D1StrokeStyle *round_cap_style,
+    float cx, float cy,
+    float s
+) {
+    if (!rt || !brush || s <= 1.0f) return;
+    D2D1_RECT_F bubble = MakeRect(cx - s, cy - s * 0.82f, cx + s, cy + s * 0.52f);
+    rt->DrawRoundedRectangle(MakeRoundedRect(bubble, s * 0.34f, s * 0.34f), brush, 1.25f, round_cap_style);
+    /* Tail */
+    rt->DrawLine(MakePt(cx - s * 0.38f, bubble.bottom), MakePt(cx - s * 0.50f, bubble.bottom + s * 0.46f), brush, 1.25f, round_cap_style);
+    rt->DrawLine(MakePt(cx - s * 0.50f, bubble.bottom + s * 0.46f), MakePt(cx - s * 0.06f, bubble.bottom), brush, 1.25f, round_cap_style);
+    float dot_y = (bubble.top + bubble.bottom) * 0.5f - s * 0.05f;
+    for (int i = -1; i <= 1; ++i) {
+        rt->FillEllipse(MakeEllipse(cx + (float)i * s * 0.34f, dot_y, s * 0.085f, s * 0.085f), brush);
+    }
+}
+
+static void DrawArcForSpinner(
+    ID2D1Factory *factory,
+    ID2D1RenderTarget *rt,
+    float cx, float cy,
+    float radius,
+    float start_deg,
+    float sweep_deg,
+    ID2D1Brush *brush,
+    float stroke_w,
+    ID2D1StrokeStyle *stroke_style
+) {
+    if (!factory || !rt || !brush || radius <= 0.1f || fabsf(sweep_deg) < 1.0f) return;
+    float s_rad = (start_deg - 90.0f) * 0.017453292519943295f;
+    float e_rad = (start_deg + sweep_deg - 90.0f) * 0.017453292519943295f;
+    D2D1_POINT_2F p_start = MakePt(cx + cosf(s_rad) * radius, cy + sinf(s_rad) * radius);
+    D2D1_POINT_2F p_end = MakePt(cx + cosf(e_rad) * radius, cy + sinf(e_rad) * radius);
+
+    ComPtr<ID2D1PathGeometry> geo;
+    if (FAILED(factory->CreatePathGeometry(geo.Put()))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geo->Open(sink.Put()))) return;
+    sink->BeginFigure(p_start, D2D1_FIGURE_BEGIN_HOLLOW);
+    D2D1_ARC_SEGMENT arc = {
+        p_end,
+        { radius, radius },
+        0.0f,
+        D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        D2D1_ARC_SIZE_SMALL
+    };
+    sink->AddArc(&arc);
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (SUCCEEDED(sink->Close())) {
+        rt->DrawGeometry(geo.Get(), brush, stroke_w, stroke_style);
+    }
+}
+
+void DrawOrbitalSpinner(
+    ID2D1Factory *factory,
+    ID2D1RenderTarget *rt,
+    float cx, float cy,
+    float radius,
+    float angle_deg,
+    const D2D1_COLOR_F &track_col,
+    const D2D1_COLOR_F &arc_col,
+    float stroke_w,
+    ID2D1SolidColorBrush *brush,
+    ID2D1StrokeStyle *stroke_style
+) {
+    if (!rt || !brush) return;
+    brush->SetColor(track_col);
+    rt->DrawEllipse(MakeEllipse(cx, cy, radius, radius), brush, stroke_w);
+    brush->SetColor(arc_col);
+    DrawArcForSpinner(factory, rt, cx, cy, radius, angle_deg, 108.0f, brush, stroke_w, stroke_style);
+}
+
 } /* namespace octans_ui */

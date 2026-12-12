@@ -1,0 +1,25 @@
+name: 功能建议 / Suggestion
+description: 提出新功能、界面或使用体验方面的建议 / Suggest a feature, UI, or usability improvement
+title: "[Idea] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你的建议。请尽量说明使用场景和期望的效果，不需要填写设备诊断。 / Thanks for the suggestion. Describe the use case and what you would like to see; device diagnostics are not needed.
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: 建议内容 / Suggestion
+      placeholder: 例如，希望托盘图标支持显示设备名称 / e.g. Show the device name next to the tray icon
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明（选填）/ Extra Info (Optional)
+      placeholder: 截图、参考软件或其他说明 / Screenshots, similar apps, or other details
+    validations:
+      required: false

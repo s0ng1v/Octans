@@ -1,6 +1,9 @@
 #include "ui_internal.h"
 #include "ui_tray.h"
 #include "ui_theme.h"
+#include "ui_feedback_dlg.h"
+#include "ui_settings_dlg.h"
+#include <stdio.h>
 #include <stdlib.h>
 
 using namespace octans_ui;
@@ -222,6 +225,69 @@ static void MockRequestQuit(void *ctx) {
     PostQuitMessage(0);
 }
 
+static DWORD WINAPI MockDiagnosticProc(LPVOID) {
+    Sleep(1200);
+    char *report = static_cast<char *>(malloc(24000));
+    if (!report) return 0;
+    int n = 0;
+    n += snprintf(report + n, 24000 - n,
+        "#OCTANS-DIAG v1 ifaces=18 vendor=6 bt=2 xinput=0 recognized=2 marked=3 ms=1180 trunc=0\n"
+        "[meta]\napp=2.1.7 arch=x64 os=10.0.22631.4602 (Windows 11) locale=zh-CN mutex=ok\n"
+        "hint kind=adapt brand=\"Logitech\" model=\"G Pro X\" conn=2.4G\n"
+        "[recognized]\n"
+        "#1 brand=\"Logitech\" name=\"G PRO X SUPERLIGHT 2\" vid=046D pid=C547 conn=2.4G batt=78 charging=0 est=0 age_s=12 family=unknown\n"
+        "#2 brand=\"Keychron\" name=\"Q1 Pro\" vid=3434 pid=D028 conn=2.4G batt=92 charging=1 est=0 age_s=9 family=unknown\n"
+        "[devices]\n"
+        "A* usb=046D:C547 rev=0105 bus=USB ifaces=00,01,02,03 mfr=\"Logitech\" prod=\"USB Receiver\"\n"
+        "B  usb=258A:0049 rev=0100 bus=USB ifaces=04,05 mfr=\"SINO WEALTH\" prod=\"USB Composite Device\"\n"
+        "[hid]\n"
+        "[00]* VID=04F3 PID=026E MI=01 UP=000A:0000 IN=0 OUT=0 FEAT=136 MFR=\"\" PROD=\"EWEADN X23 Pro\" dev=A t=0ms\n"
+        "    FEAT cap: rid=0x05 up=0x000A u=0x0001..0x0001 bits=8 cnt=31 lmin=0 lmax=255\n"
+        "    FEAT cap: rid=0x06 up=0x000A u=0x0001..0x0001 bits=8 cnt=31 lmin=0 lmax=255\n"
+        "    FEAT cap: rid=0xBC up=0x000A u=0x0001..0x0001 bits=8 cnt=7 lmin=0 lmax=255\n"
+        "    FEAT_ERR[0xBE] err=31\n"
+        "[01]* VID=046D PID=C547 MI=02 UP=FF00:0001 IN=20 OUT=20 FEAT=0 MFR=\"Logitech\" PROD=\"USB Receiver\" dev=A t=11ms\n"
+        "    FEAT_ERR[0x10] err=31\n"
+        "    PASSIVE_IN (20B): 11 FF 00 00 4E 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n"
+        "[02] VID=062A PID=38CF MI=01 UP=0001:0002 IN=7 OUT=0 FEAT=0 EXCL MFR=\"MosArt\" PROD=\"USB 2.4G Keyboard Mouse\" dev=B t=3ms\n"
+        "    IN cap: rid=0x03 up=0x0001 u=0x0031..0x0031 bits=16 cnt=1 lmin=-32767 lmax=32767\n"
+        "    IN cap: rid=0x03 up=0x0001 u=0x0030..0x0030 bits=16 cnt=1 lmin=-32767 lmax=32767\n"
+        "    IN btn: rid=0x03 up=0x0009 u=0x0001..0x0005\n"
+        "[03] VID=04F3 PID=026E MI=00 UP=0001:0002 IN=8 OUT=0 FEAT=0 EXCL MFR=\"\" PROD=\"EWEADN X23 Pro\" dev=A t=1ms\n"
+        "    IN cap: rid=0x00 up=0x0001 u=0x0031..0x0031 bits=16 cnt=1 lmin=-32767 lmax=32767\n"
+        "    IN btn: rid=0x00 up=0x0009 u=0x0001..0x0005\n"
+        "[04] VID=062A PID=38CF MI=01 UP=000C:0001 IN=5 OUT=0 FEAT=0 MFR=\"MosArt\" PROD=\"USB 2.4G Keyboard Mouse\" dev=B t=2ms\n"
+        "    IN btn: rid=0x01 up=0x000C u=0x0000..0x0380\n"
+        "[05] VID=062A PID=38CF MI=01 UP=FF41:FF41 IN=29 OUT=4 FEAT=0 MFR=\"MosArt\" PROD=\"USB 2.4G Keyboard Mouse\" dev=B t=4ms\n"
+        "    IN cap: rid=0x05 up=0xFF41 u=0x0000..0x0000 bits=8 cnt=28 lmin=0 lmax=255\n"
+        "    OUT cap: rid=0x05 up=0xFF41 u=0x0000..0x0000 bits=8 cnt=3 lmin=0 lmax=255\n");
+    for (int i = 6; i < 18; ++i) {
+        n += snprintf(report + n, 24000 - n,
+            "[%02d] VID=5E2A PID=71B4 MI=-1 UP=0001:0006 IN=9 OUT=0 FEAT=0 EXCL MFR=\"Microsoft\" PROD=\"HID VHF Driver\" dev=%c t=%dms\n"
+            "    IN btn: rid=0x01 up=0x0007 u=0x00E0..0x00E7\n"
+            "    IN btn: rid=0x01 up=0x0007 u=0x0000..0x00DD\n",
+            i, (i % 2) ? 'B' : 'A', 2 + i);
+        if (n > 22000) break;
+    }
+    n += snprintf(report + n, 24000 - n,
+        "[bluetooth]\nname=\"Xbox Wireless Controller\" batt=28 ble=1 connected=1\n"
+        "[xinput]\nslot0 connected=1 batt=28 wired=0\n"
+        "[rules]\nuser_rules=0 loaded=0 portable=0\n[end]\n");
+    if (n > 23999) n = 23999;
+    report[n] = '\0';
+    octans_ui_on_diagnostics_ready(0, report, static_cast<size_t>(n));
+    free(report);
+    return 0;
+}
+
+static int MockRequestDiagnostics(void *ctx, const octans_diag_request_t *req) {
+    (void)ctx;
+    (void)req;
+    HANDLE h = CreateThread(nullptr, 0, MockDiagnosticProc, nullptr, 0, nullptr);
+    if (h) CloseHandle(h);
+    return h ? 0 : -1;
+}
+
 static void DemoSimulateDrainCharge() {
     g_mock.sim_phase = !g_mock.sim_phase;
     uint64_t now = GetTickCount64();
@@ -347,6 +413,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR lpCmdLine, int) {
     ops.set_autostart     = MockSetAutostart;
     ops.get_autostart     = MockGetAutostart;
     ops.request_quit      = MockRequestQuit;
+    ops.request_diagnostics = MockRequestDiagnostics;
+
+    bool open_feedback = wcsstr(lpCmdLine, L"--feedback") != nullptr;
+    bool open_settings = wcsstr(lpCmdLine, L"--settings") != nullptr;
+    bool dry_run = wcsstr(lpCmdLine, L"--fb-dry-run") != nullptr;
+    FeedbackSetDryRun(dry_run);
+    /* Visual-preview presets: --fb-state=0|1|2 (adapt/bug/idea) pre-fills the
+     * draft so the window opens in that finished state; --fb-diag also marks
+     * the diagnostic run as successful with a fake report. */
+    int fb_state = -1;
+    if (const wchar_t *p = wcsstr(lpCmdLine, L"--fb-state=")) {
+        fb_state = _wtoi(p + 11);
+        if (fb_state < 0 || fb_state > 2) fb_state = -1;
+    }
+    bool fb_diag = wcsstr(lpCmdLine, L"--fb-diag") != nullptr;
+    bool fb_sheet = wcsstr(lpCmdLine, L"--fb-sheet") != nullptr;
+    if (fb_state >= 0) {
+        octans_ui::FeedbackSeedDraftForDemo(fb_state, 0, 0);
+    }
 
     if (octans_ui_init(&ops, &g_mock) != 0) {
         return 1;
@@ -357,6 +442,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR lpCmdLine, int) {
     hooks.handle_key = DemoHandleKey;
     hooks.user_ctx   = &g_mock;
     ActionSetDemoHooks(&hooks);
+    if (wcsstr(lpCmdLine, L"--dark")) {
+        octans_ui_on_theme_changed(1);
+    }
 
     PushMockSnapshot();
 
@@ -366,7 +454,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR lpCmdLine, int) {
         anchor.x = GetSystemMetrics(SM_CXSCREEN) - 120;
         anchor.y = GetSystemMetrics(SM_CYSCREEN) - 48;
     }
-    octans_ui_show_panel(anchor.x, anchor.y);
+    if (open_settings) {
+        ShowSettingsDialog(nullptr);
+        HMONITOR mon = ConsumePendingFeedbackMonitor();
+        if (mon) ShowFeedbackWindow(mon);
+    } else if (open_feedback || fb_state >= 0) {
+        ShowFeedbackWindow(nullptr);
+        if (fb_state >= 0 && fb_diag) {
+            octans_ui::FeedbackSeedDraftForDemo(fb_state, 1, fb_sheet ? 1 : 0);
+        }
+    } else {
+        octans_ui_show_panel(anchor.x, anchor.y);
+    }
 
     int smoke_ms = ParseSmokeMs(lpCmdLine);
     UINT_PTR smoke_timer = 0;

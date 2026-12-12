@@ -46,6 +46,12 @@ bool DownloadAndVerifyInstallerSync(
 /* Launch verified Inno Setup installer silently to upgrade & relaunch Octans. */
 bool LaunchSilentInstaller(const wchar_t *exe_path);
 
+/* Shared on-demand WinHTTP helpers (winhttp.dll is loaded and freed per call). */
+bool UpdaterHttpGetToBuffer(const wchar_t *url, char *out_buf, size_t max_bytes, size_t *out_len);
+/* Returns the HTTP status code, or 0/negative on network failure. */
+int HttpPostJsonSync(const wchar_t *url, const char *body, size_t body_len,
+                     char *resp, size_t resp_cap, size_t *resp_len);
+
 } /* namespace octans_ui */
 
 #endif /* OCTANS_UI_UPDATER_H */

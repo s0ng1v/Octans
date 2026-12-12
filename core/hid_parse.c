@@ -111,8 +111,8 @@ int octans_hid_read_std_battery(octans_hid_dev_t *dev,
     return found_battery ? 0 : -1;
 }
 
-void octans_hid_dump_caps(octans_hid_dev_t *dev, FILE *out) {
-    if (!dev || !dev->preparsed || !out) return;
+void octans_hid_dump_caps_tb(octans_hid_dev_t *dev, octans_textbuf_t *tb) {
+    if (!dev || !dev->preparsed || !tb) return;
 
     static const struct {
         HIDP_REPORT_TYPE rtype;
@@ -135,7 +135,7 @@ void octans_hid_dump_caps(octans_hid_dev_t *dev, FILE *out) {
                     const HIDP_VALUE_CAPS *c = &caps[i];
                     uint16_t umin = c->IsRange ? c->Range.UsageMin : c->NotRange.Usage;
                     uint16_t umax = c->IsRange ? c->Range.UsageMax : c->NotRange.Usage;
-                    fprintf(out,
+                    octans_tb_printf(tb,
                             "    %s cap: rid=0x%02X up=0x%04X u=0x%04X..0x%04X bits=%u cnt=%u lmin=%ld lmax=%ld\n",
                             types[t].label,
                             (unsigned)c->ReportID,
@@ -161,7 +161,7 @@ void octans_hid_dump_caps(octans_hid_dev_t *dev, FILE *out) {
                     const HIDP_BUTTON_CAPS *b = &bcaps[i];
                     uint16_t umin = b->IsRange ? b->Range.UsageMin : b->NotRange.Usage;
                     uint16_t umax = b->IsRange ? b->Range.UsageMax : b->NotRange.Usage;
-                    fprintf(out,
+                    octans_tb_printf(tb,
                             "    %s btn: rid=0x%02X up=0x%04X u=0x%04X..0x%04X\n",
                             types[t].label,
                             (unsigned)b->ReportID,
@@ -172,6 +172,13 @@ void octans_hid_dump_caps(octans_hid_dev_t *dev, FILE *out) {
             }
         }
     }
+}
+
+void octans_hid_dump_caps(octans_hid_dev_t *dev, FILE *out) {
+    if (!dev || !dev->preparsed || !out) return;
+    octans_textbuf_t tb;
+    octans_tb_init(&tb, NULL, 0, out);
+    octans_hid_dump_caps_tb(dev, &tb);
 }
 
 size_t octans_hid_collect_feature_rids(octans_hid_dev_t *dev, uint8_t *out_rids, size_t max_rids) {

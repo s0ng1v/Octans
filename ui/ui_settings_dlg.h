@@ -10,6 +10,9 @@ namespace octans_ui {
  * from taskbar capsule back to tray-only mode so no stale window remains on another screen). */
 bool ShowSettingsDialog(HWND owner);
 
+/* Monitor captured when the user opens a ticket, or null if none is pending. */
+HMONITOR ConsumePendingFeedbackMonitor();
+
 } /* namespace octans_ui */
 
 #endif /* OCTANS_UI_SETTINGS_DLG_H */

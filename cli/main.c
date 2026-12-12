@@ -13,6 +13,7 @@
 #include "../engine/hidpp.h"
 #include "../engine/prototable.h"
 #include "../engine/user_rules.h"
+#include "../engine/diag.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,6 +70,8 @@ static void print_usage(void) {
         "Usage:\n"
         "  octans-cli.exe probe [--dump] [--raw] [--redact]\n"
         "                                  Enumerate HID/BT interfaces (--redact omits Bluetooth IDs)\n"
+        "  octans-cli.exe diag [--brand X] [--model X] [--conn 24g|bt|wired]\n"
+        "                                  Generate a privacy-safe read-only diagnostic report\n"
         "  octans-cli.exe list [--json] [--debug]         Query all peripherals once\n"
         "  octans-cli.exe watch [--interval MS] [--json]  Poll continuously on hotplug/timer\n"
         "  octans-cli.exe discover                        Broad-scan unknown vendor HIDs\n"
@@ -382,6 +385,9 @@ int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
     int raw_dump = 0;
     int redact_ids = 0;
     int json_mode = 0;
+    const char *diag_brand = NULL;
+    const char *diag_model = NULL;
+    int diag_conn = 0;
     int debug_mode = 0;
     int ble_seconds = 8;
     int ble_seconds_set = 0;
@@ -408,6 +414,16 @@ int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
             json_mode = 1;
         } else if (strcmp(arg, "--debug") == 0) {
             debug_mode = 1;
+        } else if (strcmp(arg, "--brand") == 0 && i + 1 < argc) {
+            diag_brand = argv[++i];
+        } else if (strcmp(arg, "--model") == 0 && i + 1 < argc) {
+            diag_model = argv[++i];
+        } else if (strcmp(arg, "--conn") == 0 && i + 1 < argc) {
+            const char *c = argv[++i];
+            if (_stricmp(c, "24g") == 0 || _stricmp(c, "2.4g") == 0) diag_conn = 1;
+            else if (_stricmp(c, "bt") == 0 || _stricmp(c, "bluetooth") == 0) diag_conn = 2;
+            else if (_stricmp(c, "wired") == 0) diag_conn = 3;
+            else { fprintf(stderr, "Unknown connection: %s\n", c); return 2; }
         } else if (strcmp(arg, "--interval") == 0 && i + 1 < argc) {
             interval_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
             if (interval_ms < 1000u) interval_ms = 1000u;
@@ -462,6 +478,23 @@ int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
     if (!eng) {
         fprintf(stderr, "Failed to initialize Octans engine\n");
         return 1;
+    }
+
+    if (strcmp(cmd, "diag") == 0) {
+        wchar_t wbrand[96] = {0}, wmodel[128] = {0};
+        if (diag_brand) MultiByteToWideChar(CP_UTF8, 0, diag_brand, -1, wbrand, 96);
+        if (diag_model) MultiByteToWideChar(CP_UTF8, 0, diag_model, -1, wmodel, 128);
+        octans_diag_opts_t opts;
+        memset(&opts, 0, sizeof(opts));
+        opts.brand_hint = wbrand;
+        opts.model_hint = wmodel;
+        opts.conn_hint = diag_conn;
+        opts.ble_listen_ms = diag_conn == 2 ? 3000 : 0;
+        char report[65536];
+        int rc = octans_engine_collect_diagnostics(eng, &opts, report, sizeof(report));
+        if (rc >= 0) fputs(report, stdout);
+        octans_engine_destroy(eng);
+        return rc >= 0 ? 0 : 1;
     }
 
     int exit_code = 0;

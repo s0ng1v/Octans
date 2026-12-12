@@ -45,6 +45,7 @@ static constexpr UINT WM_APP_BG_UPDATE_DONE        = WM_APP + 15;
 static constexpr UINT WM_APP_TASKBAR_RIGHT_CLICK   = WM_APP + 16;
 static constexpr UINT WM_APP_TASKBAR_STATE_CHANGED = WM_APP + 17;
 static constexpr UINT WM_APP_TASKBAR_PROBE_DONE    = WM_APP + 18;
+static constexpr UINT WM_APP_DIAG_READY            = WM_APP + 19;
 
 enum BatteryDisplayMode : uint8_t {
     DISPLAY_MODE_TRAY_ONLY    = 0, /* System tray only (default) */
@@ -100,6 +101,15 @@ public:
 
     ComPtr(const ComPtr &) = delete;
     ComPtr &operator=(const ComPtr &) = delete;
+    ComPtr(ComPtr &&other) : ptr_(other.ptr_) { other.ptr_ = nullptr; }
+    ComPtr &operator=(ComPtr &&other) {
+        if (this != &other) {
+            Reset();
+            ptr_ = other.ptr_;
+            other.ptr_ = nullptr;
+        }
+        return *this;
+    }
 
     T *Get() const { return ptr_; }
     T *operator->() const { return ptr_; }
@@ -457,6 +467,11 @@ void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id);
 void ActionTaskbarAvailabilityChanged();
 void ActionSetLanguage(UiLanguage lang);
 void ActionShowAboutDialog();
+void ActionShowFeedbackWindow(HMONITOR monitor);
+/* Demo-only visual preview hook: pre-fill the feedback draft so the window
+ * opens in a chosen finished state. kind: 0 adapt, 1 bug, 2 idea. When
+ * sheet_open is set the diagnostic viewer layer is opened too. */
+void FeedbackSeedDraftForDemo(int kind, int diag_done, int sheet_open);
 void ActionRunDemoAction(int action_id);
 void ActionRequestQuit();
 void ActionSetDemoHooks(const DemoMenuHooks *hooks);

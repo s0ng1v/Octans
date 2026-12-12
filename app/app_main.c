@@ -22,6 +22,7 @@
 
 #include "octans_core.h"
 #include "octans_ui_api.h"
+#include "../engine/diag.h"
 #include "../engine/poll_schedule.h"
 
 #define TIMER_HOTPLUG_DEBOUNCE 1
@@ -56,6 +57,10 @@ typedef struct octans_app {
     char pending_pin[64];
     pending_alias_cmd_t pending_aliases[4];
     size_t pending_alias_count;
+
+    int has_pending_diag;
+    octans_diag_request_t pending_diag;
+    volatile LONG diag_running;
 
     int silent_mode;
     int smoke_ms;
@@ -227,6 +232,26 @@ static int ui_op_get_autostart(void *ctx) {
     return app->backend_ops.get_autostart(app->eng);
 }
 
+static int ui_op_request_diagnostics(void *ctx, const octans_diag_request_t *req) {
+    octans_app_t *app = (octans_app_t *)ctx;
+    if (!app || !req) return -1;
+    AcquireSRWLockExclusive(&app->cmd_lock);
+    if (app->has_pending_diag || InterlockedCompareExchange(&app->diag_running, 0, 0) != 0) {
+        ReleaseSRWLockExclusive(&app->cmd_lock);
+        return -1;
+    }
+    size_t copy = req->struct_size ? req->struct_size : sizeof(*req);
+    if (copy > sizeof(app->pending_diag)) copy = sizeof(app->pending_diag);
+    memset(&app->pending_diag, 0, sizeof(app->pending_diag));
+    memcpy(&app->pending_diag, req, copy);
+    app->pending_diag.brand_hint[ARRAYSIZE(app->pending_diag.brand_hint) - 1] = L'\0';
+    app->pending_diag.model_hint[ARRAYSIZE(app->pending_diag.model_hint) - 1] = L'\0';
+    app->has_pending_diag = 1;
+    ReleaseSRWLockExclusive(&app->cmd_lock);
+    if (app->wake_event) SetEvent(app->wake_event);
+    return 0;
+}
+
 static void ui_op_request_quit(void *ctx) {
     octans_app_t *app = (octans_app_t *)ctx;
     if (app) {
@@ -268,6 +293,39 @@ static void flush_pending_commands_on_worker(octans_app_t *app) {
         size_t vn = octans_engine_get_devices(app->eng, views, OCTANS_MAX_DEVICES);
         octans_ui_on_devices_changed(views, vn);
     }
+}
+
+static void run_pending_diagnostics(octans_app_t *app) {
+    if (!app || !app->eng) return;
+    octans_diag_request_t req;
+    int has = 0;
+
+    AcquireSRWLockExclusive(&app->cmd_lock);
+    if (app->has_pending_diag) {
+        req = app->pending_diag;
+        app->has_pending_diag = 0;
+        has = 1;
+        InterlockedExchange(&app->diag_running, 1);
+    }
+    ReleaseSRWLockExclusive(&app->cmd_lock);
+    if (!has) return;
+
+    char *buf = (char *)HeapAlloc(GetProcessHeap(), 0, 65536u);
+    int rc = -1;
+    if (buf) {
+        octans_diag_opts_t opts;
+        memset(&opts, 0, sizeof(opts));
+        opts.brand_hint = req.brand_hint;
+        opts.model_hint = req.model_hint;
+        opts.conn_hint = req.conn_hint;
+        opts.kind = req.kind;
+        opts.ble_listen_ms = (req.conn_hint == 2) ? 3000 : 0;
+        rc = octans_engine_collect_diagnostics(app->eng, &opts, buf, 65536u);
+    }
+
+    octans_ui_on_diagnostics_ready(rc >= 0 ? 0 : -1, buf ? buf : "", buf ? strlen(buf) : 0);
+    if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    InterlockedExchange(&app->diag_running, 0);
 }
 
 static void startup_settle(octans_app_t *app, DWORD total_ms) {
@@ -320,6 +378,7 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
         }
 
         flush_pending_commands_on_worker(app);
+        run_pending_diagnostics(app);
         int reload = (int)InterlockedExchange(&app->want_reload_rules, 0);
         if (reload) {
             octans_engine_reload_rules(app->eng);
@@ -462,6 +521,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     ui_ops.set_autostart = ui_op_set_autostart;
     ui_ops.get_autostart = ui_op_get_autostart;
     ui_ops.request_quit = ui_op_request_quit;
+    ui_ops.request_diagnostics = ui_op_request_diagnostics;
 
     if (octans_ui_init_with_background_refresh(&ui_ops, &g_app, ui_op_request_background_refresh) != 0) {
         octans_engine_destroy(g_app.eng);

@@ -17,7 +17,11 @@
 #include "../engine/merge.h"
 #include "../engine/user_rules.h"
 #include "../engine/broad_scan.h"
+#include "../engine/diag.h"
 #include "../engine/poll_schedule.h"
+#include "../include/octans_textbuf.h"
+#include "../include/octans_fb_fmt.h"
+#include "../include/octans_fb_hmac_win.h"
 
 static int g_tests_run = 0;
 static int g_tests_failed = 0;
@@ -29,6 +33,393 @@ static int g_tests_failed = 0;
         ++g_tests_failed; \
     } \
 } while (0)
+
+static void test_feedback_diagnostics_primitives(void) {
+    char small[8];
+    octans_textbuf_t tb;
+    octans_tb_init(&tb, small, sizeof(small), NULL);
+    octans_tb_printf(&tb, "0123456789");
+    ASSERT_TRUE(tb.truncated);
+    ASSERT_TRUE(small[sizeof(small) - 1u] == '\0');
+
+    wchar_t brand[32] = L"Logitech";
+    wchar_t model[32] = L"G Pro X";
+    octans_diag_opts_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.brand_hint = brand;
+    opts.model_hint = model;
+    opts.conn_hint = 1;
+    char report[65536];
+    ASSERT_TRUE(octans_engine_collect_diagnostics(NULL, &opts, report, sizeof(report)) > 0);
+    ASSERT_TRUE(strstr(report, "#OCTANS-DIAG v1") != NULL);
+    ASSERT_TRUE(strstr(report, "recognition=no_engine poll_requested=0") != NULL);
+    ASSERT_TRUE(strstr(report, "[bluetooth]\n") != NULL);
+    ASSERT_TRUE(strstr(report, "[ble]\nskipped=non_bt_hint") != NULL || strstr(report, " trunc=1\n") != NULL);
+    ASSERT_TRUE(strstr(report, "[xinput]\n") != NULL);
+    ASSERT_TRUE(strstr(report, "[rules]\n") != NULL);
+    ASSERT_TRUE(strstr(report, "[coverage]\n") != NULL || strstr(report, " trunc=1\n") != NULL);
+    ASSERT_TRUE(strcmp(octans_diag_power_name(OCTANS_PWR_FULL), "full") == 0);
+    ASSERT_TRUE(strcmp(octans_diag_power_name(OCTANS_PWR_CHARGING), "charging") == 0);
+    ASSERT_TRUE(strcmp(octans_diag_power_name(OCTANS_PWR_DISCHARGING), "discharging") == 0);
+    ASSERT_TRUE(strcmp(octans_diag_power_name(OCTANS_PWR_SLEEPING), "sleeping") == 0);
+    ASSERT_TRUE(strcmp(octans_diag_power_name(OCTANS_PWR_OFFLINE), "offline") == 0);
+    ASSERT_TRUE(strcmp(octans_diag_power_name(OCTANS_PWR_UNKNOWN), "unknown") == 0);
+    ASSERT_TRUE(strstr(report, "[hid]") != NULL);
+    ASSERT_TRUE(strstr(report, "\\\\?\\\\") == NULL);
+    ASSERT_TRUE(strstr(report, "HID#") == NULL);
+    ASSERT_TRUE(strstr(report, "BTHENUM") == NULL);
+    ASSERT_TRUE(strstr(report, "BTHLE") == NULL);
+    ASSERT_TRUE(strstr(report, "USB\\VID_") == NULL);
+    ASSERT_TRUE(strstr(report, "\\Device\\") == NULL);
+}
+
+static void bytes_to_hex(const unsigned char *in, size_t len, char *out) {
+    static const char kHex[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; ++i) {
+        out[i * 2] = kHex[in[i] >> 4];
+        out[i * 2 + 1] = kHex[in[i] & 15];
+    }
+    out[len * 2] = '\0';
+}
+
+static int query_hex_digit(char digit) {
+    if (digit >= '0' && digit <= '9') return digit - '0';
+    if (digit >= 'A' && digit <= 'F') return digit - 'A' + 10;
+    if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
+    return -1;
+}
+
+static int decode_query_value(const char *url, const char *key, char *out, size_t cap) {
+    const char *param = strchr(url, '?');
+    if (!param || !cap) return -1;
+    size_t key_len = strlen(key);
+    out[0] = '\0';
+    do {
+        ++param;
+        const char *end = param + strcspn(param, "&");
+        if ((size_t)(end - param) > key_len && param[key_len] == '=' &&
+            strncmp(param, key, key_len) == 0) {
+            size_t pos = 0;
+            for (const char *p = param + key_len + 1u; p < end; ++p) {
+                if (pos >= cap - 1u) return -1;
+                if (*p == '%') {
+                    if (end - p < 3) return -1;
+                    int hi = query_hex_digit(p[1]), lo = query_hex_digit(p[2]);
+                    if (hi < 0 || lo < 0) return -1;
+                    out[pos++] = (char)((hi << 4) | lo);
+                    p += 2;
+                } else {
+                    out[pos++] = *p;
+                }
+            }
+            out[pos] = '\0';
+            return 0;
+        }
+        param = end;
+    } while (*param == '&');
+    return -1;
+}
+
+static void test_feedback_fmt_and_send(void) {
+    /* textbuf: FILE mode and buffer mode must produce identical bytes. */
+    {
+        char buf_a[128];
+        char buf_b[128];
+        FILE *fp = tmpfile();
+        ASSERT_TRUE(fp != NULL);
+        octans_textbuf_t t1, t2;
+        octans_tb_init(&t1, buf_a, sizeof(buf_a), NULL);
+        octans_tb_init(&t2, NULL, 0, fp);
+        const char *fmt = "value=%d text=%s\n";
+        octans_tb_printf(&t1, fmt, 42, "octans");
+        octans_tb_printf(&t2, fmt, 42, "octans");
+        fflush(fp);
+        rewind(fp);
+        size_t rd = fread(buf_b, 1, sizeof(buf_b) - 1, fp);
+        buf_b[rd] = '\0';
+        fclose(fp);
+        ASSERT_TRUE(strcmp(buf_a, buf_b) == 0);
+    }
+
+    /* JSON escaping: quotes, backslashes, controls, CJK and 4-byte emoji. */
+    {
+        const char input[] = "a\"b\\c\nd\x01" "\xE4\xB8\xAD" "\xF0\x9F\x98\x80";
+        char out[128];
+        size_t n = fb_json_escape(input, sizeof(input) - 1, out, sizeof(out));
+        ASSERT_TRUE(n > 0);
+        ASSERT_TRUE(strstr(out, "\\\"") != NULL);
+        ASSERT_TRUE(strstr(out, "\\\\") != NULL);
+        ASSERT_TRUE(strstr(out, "\\n") != NULL);
+        ASSERT_TRUE(strstr(out, "\\u0001") != NULL);
+        ASSERT_TRUE(strstr(out, "\xE4\xB8\xAD") != NULL);
+        ASSERT_TRUE(strstr(out, "\xF0\x9F\x98\x80") != NULL);
+    }
+
+    /* URL encoding. */
+    {
+        char out[128];
+        const char *src = "a b/\xE4\xB8\xAD";
+        fb_url_encode(src, strlen(src), out, sizeof(out));
+        ASSERT_TRUE(strcmp(out, "a%20b%2F%E4%B8%AD") == 0);
+    }
+
+    /* Base64 RFC 4648 vectors. */
+    {
+        static const struct { const char *in; const char *out; } vec[] = {
+            { "", "" }, { "f", "Zg==" }, { "fo", "Zm8=" }, { "foo", "Zm9v" },
+            { "foob", "Zm9vYg==" }, { "fooba", "Zm9vYmE=" }, { "foobar", "Zm9vYmFy" }
+        };
+        char out[64];
+        uint8_t dec[64];
+        for (size_t i = 0; i < sizeof(vec) / sizeof(vec[0]); ++i) {
+            fb_base64_encode((const uint8_t *)vec[i].in, strlen(vec[i].in), out, sizeof(out));
+            ASSERT_TRUE(strcmp(out, vec[i].out) == 0);
+            int n = fb_base64_decode(vec[i].out, strlen(vec[i].out), dec, sizeof(dec));
+            ASSERT_TRUE(n == (int)strlen(vec[i].in));
+            ASSERT_TRUE(n <= 0 || memcmp(dec, vec[i].in, (size_t)n) == 0);
+        }
+    }
+
+    /* HMAC-SHA256 RFC 4231 case 2. */
+    {
+        unsigned char mac[32];
+        char hex[65];
+        ASSERT_TRUE(octans_hmac_sha256("Jefe", 4,
+                                       (const unsigned char *)"what do ya want for nothing?", 28,
+                                       mac));
+        bytes_to_hex(mac, 32, hex);
+        ASSERT_TRUE(strcmp(hex, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843") == 0);
+    }
+
+    /* Feishu signature: Base64(HMAC-SHA256(ts + "\n" + secret, "")). */
+    {
+        char key[64];
+        snprintf(key, sizeof(key), "%s\n%s", "1700000000", "my-test-secret");
+        unsigned char mac[32];
+        char b64[64];
+        ASSERT_TRUE(octans_hmac_sha256(key, strlen(key), (const unsigned char *)"", 0, mac));
+        fb_base64_encode(mac, 32, b64, sizeof(b64));
+        ASSERT_TRUE(strcmp(b64, "u3xUUxYnAwA1Whh18YRCpw3Bpqv4pw6hHw+TvxoyVn0=") == 0);
+    }
+
+    /* Ticket format. */
+    {
+        uint8_t rnd[4] = { 0, 0, 0, 0x1F };
+        char ticket[16];
+        size_t n = fb_ticket_format(2026, 12, 11, rnd, ticket);
+        ASSERT_TRUE(n == 13);
+        ASSERT_TRUE(strcmp(ticket, "OC261211-000Z") == 0);
+        for (size_t i = 0; i < n; ++i) {
+            char c = ticket[i];
+            int ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '-';
+            ASSERT_TRUE(ok);
+        }
+    }
+
+    /* Diagnostic summary line. */
+    {
+        const char *report = "#OCTANS-DIAG v1 ifaces=18 vendor=6 bt=2 xinput=0 recognized=2 marked=3 ms=1830 trunc=1\n[meta]\n";
+        fb_diag_summary_t sum;
+        ASSERT_TRUE(fb_parse_diag_summary(report, &sum) == 0);
+        ASSERT_TRUE(sum.ifaces == 18);
+        ASSERT_TRUE(sum.marked == 3);
+        ASSERT_TRUE(sum.ms == 1830);
+        ASSERT_TRUE(sum.truncated == 1);
+    }
+
+    /* Hint matching: brand is case-insensitive; model words shorter than 3 are ignored. */
+    {
+        ASSERT_TRUE(octans_diag_hint_matches(L"Logitech", L"USB Receiver", L"logitech", NULL));
+        ASSERT_TRUE(octans_diag_hint_matches(L"Logitech", L"G PRO X SUPERLIGHT", NULL, L"G Pro X"));
+        ASSERT_TRUE(!octans_diag_hint_matches(L"Logitech", L"USB Receiver", NULL, L"G Pro X"));
+        ASSERT_TRUE(!octans_diag_hint_matches(L"Acme", L"Mouse", NULL, L"G X"));
+    }
+
+    /* Feishu splitting: line-aligned, <= budget, at most four chunks. */
+    {
+        const size_t total = 50000;
+        char *text = (char *)malloc(total + 1);
+        ASSERT_TRUE(text != NULL);
+        size_t pos = 0;
+        int line = 0;
+        while (pos + 48 < total) {
+            int n = snprintf(text + pos, total - pos,
+                             "line %04d 0123456789 abcdefghijklmnopqrstuvwxyz\n", line++);
+            if (n <= 0) break;
+            pos += (size_t)n;
+        }
+        text[pos] = '\0';
+        char *parts = (char *)malloc(4 * 20000);
+        size_t lens[4] = {};
+        int trunc = 0;
+        size_t chunks = fb_split_lines(text, pos, 19000, parts, 20000, 4, lens, &trunc);
+        ASSERT_TRUE(chunks >= 1 && chunks <= 4);
+        ASSERT_TRUE(trunc == 0);
+        for (size_t i = 0; i < chunks; ++i) {
+            ASSERT_TRUE(lens[i] <= 20000);
+            ASSERT_TRUE(fb_json_escaped_len(parts + i * 20000, lens[i]) <= 19000);
+        }
+        ASSERT_TRUE(text[pos - 1] == '\n');
+
+        char *big = (char *)malloc(200001);
+        ASSERT_TRUE(big != NULL);
+        memset(big, 'x', 200000);
+        big[200000] = '\0';
+        size_t big_lens[4] = {};
+        trunc = 0;
+        size_t big_chunks = fb_split_lines(big, 200000, 19000, parts, 20000, 4, big_lens, &trunc);
+        ASSERT_TRUE(big_chunks == 4);
+        ASSERT_TRUE(trunc == 1);
+
+        free(big);
+        free(parts);
+        free(text);
+    }
+
+    /* Rate limiting. */
+    {
+        uint64_t now = 1700000000ull;
+        ASSERT_TRUE(fb_rate_limited(now - 30ull, 1, 20261211u, 20261211u, now) == 1);
+        ASSERT_TRUE(fb_rate_limited(now - 100ull, 1, 20261211u, 20261211u, now) == 0);
+        ASSERT_TRUE(fb_rate_limited(now - 100ull, 8, 20261211u, 20261211u, now) == 1);
+        ASSERT_TRUE(fb_rate_limited(now - 100ull, 8, 20261210u, 20261211u, now) == 0);
+    }
+
+    /* Device requests use separate Issue Form fields. Bugs and ideas use title/body. */
+    {
+        const char prefix[] = "https://github.com/s0ng1v/Octans/issues/new?title=";
+        const char *brand = "罗技 & Co.";
+        const char *model = "G PRO + #1";
+        const char *env = "Octans v2.1.7 / Windows 11 22631";
+        const char *desc = "电量不显示 50% 🙂\r\nA&B = what? #details";
+        const char *connections[] = { "2.4G 接收器", "蓝牙", "有线" };
+        const char *old_keys[] = { "template", "brand", "model", "connection", "official_driver",
+                                  "notes", "idea", "diagnostics", "env", "description" };
+        char url[FB_GITHUB_URL_CAP], title[512], body[FB_GITHUB_URL_MAX + 1u];
+        ASSERT_TRUE(strcmp(fb_github_connection_label(0), "") == 0);
+        for (int conn = 1; conn <= 3; ++conn) {
+            ASSERT_TRUE(strcmp(fb_github_connection_label(conn), connections[conn - 1]) == 0);
+            for (int kind = 0; kind <= 1; ++kind) {
+                int shown = conn != 3;
+                ASSERT_TRUE(fb_build_github_url(kind, brand, model, fb_github_connection_label(conn),
+                                                shown, NULL, desc, env, url, sizeof(url)) == 0);
+                ASSERT_TRUE(decode_query_value(url, "title", title, sizeof(title)) == 0);
+                char expected_title[512];
+                snprintf(expected_title, sizeof(expected_title), "%s %s %s",
+                         kind == 0 ? "[Device]" : "[Bug]", brand, model);
+                ASSERT_TRUE(strcmp(title, expected_title) == 0);
+                if (kind == 0) {
+                    const char form[] = "https://github.com/s0ng1v/Octans/issues/new?template=device_request.yml&title=";
+                    ASSERT_TRUE(strncmp(url, form, sizeof(form) - 1u) == 0);
+                    ASSERT_TRUE(decode_query_value(url, "brand", body, sizeof(body)) == 0 && strcmp(body, brand) == 0);
+                    ASSERT_TRUE(decode_query_value(url, "model", body, sizeof(body)) == 0 && strcmp(body, model) == 0);
+                    ASSERT_TRUE(decode_query_value(url, "connection", body, sizeof(body)) == -1);
+                    ASSERT_TRUE(decode_query_value(url, "notes", body, sizeof(body)) == -1);
+                    ASSERT_TRUE(decode_query_value(url, "official_driver", body, sizeof(body)) == -1);
+                    ASSERT_TRUE(decode_query_value(url, "battery_confirmation", body, sizeof(body)) == -1);
+                    ASSERT_TRUE(decode_query_value(url, "device_type", body, sizeof(body)) == -1);
+                    ASSERT_TRUE(decode_query_value(url, "body", body, sizeof(body)) == -1);
+                    ASSERT_TRUE(decode_query_value(url, "diagnostics", body, sizeof(body)) == -1);
+                    ASSERT_TRUE(decode_query_value(url, "probe_output", body, sizeof(body)) == -1);
+                    continue;
+                }
+                ASSERT_TRUE(strncmp(url, prefix, sizeof(prefix) - 1u) == 0);
+                const char *body_param = strchr(url, '&');
+                ASSERT_TRUE(body_param && strncmp(body_param, "&body=", 6) == 0);
+                ASSERT_TRUE(body_param && strchr(body_param + 1, '&') == NULL);
+                ASSERT_TRUE(decode_query_value(url, "body", body, sizeof(body)) == 0);
+                ASSERT_TRUE(strstr(body, "**类型 / Type**: 问题反馈 / Bug report") != NULL);
+                ASSERT_TRUE(strstr(body, "**品牌 / Brand**: 罗技 & Co.") != NULL);
+                ASSERT_TRUE(strstr(body, "**型号 / Model**: G PRO + #1") != NULL);
+                char expected_conn[80];
+                snprintf(expected_conn, sizeof(expected_conn), "**连接方式 / Connection**: %s\n",
+                         connections[conn - 1]);
+                ASSERT_TRUE(strstr(body, expected_conn) != NULL);
+                ASSERT_TRUE(strstr(body, shown ? "Windows Bluetooth**: 是 / Yes"
+                                               : "Windows Bluetooth**: 否 / No") != NULL);
+                ASSERT_TRUE(strstr(body, "**App 版本与系统 / Version & OS**: Octans v2.1.7 / Windows 11 22631") != NULL);
+                const char *description = strstr(body, desc);
+                ASSERT_TRUE(description != NULL);
+                ASSERT_TRUE(description && strcmp(description + strlen(desc),
+                            "\n\n## 设备诊断 / Device Diagnostics\n\n"
+                            "请在下方粘贴设备诊断（Ctrl+V）。 / Paste the device diagnostics below (Ctrl+V).\n\n") == 0);
+                for (size_t i = 0; i < sizeof(old_keys) / sizeof(old_keys[0]); ++i) {
+                    ASSERT_TRUE(decode_query_value(url, old_keys[i], title, sizeof(title)) == -1);
+                }
+            }
+        }
+
+        /* Short and long diagnostic reports vary independently of the issue URL. */
+        char diagnostics[9001] = "DIAGNOSTIC-SHORT-MARKER";
+        char after[FB_GITHUB_URL_CAP];
+        ASSERT_TRUE(fb_build_github_url(1, brand, model, connections[1], 1, NULL, desc, env,
+                                       url, sizeof(url)) == 0);
+        ASSERT_TRUE(strstr(url, diagnostics) == NULL);
+        memset(diagnostics, 'X', sizeof(diagnostics) - 1u);
+        memcpy(diagnostics, "DIAGNOSTIC-LONG-MARKER", sizeof("DIAGNOSTIC-LONG-MARKER") - 1u);
+        diagnostics[sizeof(diagnostics) - 1u] = '\0';
+        ASSERT_TRUE(fb_build_github_url(1, brand, model, connections[1], 1, NULL, desc, env,
+                                       after, sizeof(after)) == 0);
+        ASSERT_TRUE(memcmp(url, after, strlen(url) + 1u) == 0);
+        ASSERT_TRUE(decode_query_value(after, "body", body, sizeof(body)) == 0);
+        ASSERT_TRUE(strstr(body, "DIAGNOSTIC-LONG-MARKER") == NULL);
+
+        /* An idea's title is independent of its body, including non-ASCII text. */
+        const char *idea_title = "增加 & 优化 50% 🙂 #1";
+        ASSERT_TRUE(fb_build_github_url(2, brand, model, connections[0], 1, idea_title, desc,
+                                       env, url, sizeof(url)) == 0);
+        ASSERT_TRUE(decode_query_value(url, "title", title, sizeof(title)) == 0);
+        ASSERT_TRUE(strcmp(title, "[Idea] 增加 & 优化 50% 🙂 #1") == 0);
+        ASSERT_TRUE(decode_query_value(url, "body", body, sizeof(body)) == 0);
+        ASSERT_TRUE(strcmp(body, desc) == 0);
+        ASSERT_TRUE(fb_build_github_url(2, NULL, NULL, NULL, 0, NULL, desc, NULL, url, sizeof(url)) == -1);
+        ASSERT_TRUE(url[0] == '\0');
+        ASSERT_TRUE(fb_build_github_url(2, NULL, NULL, NULL, 0, "  \t", desc, NULL, url, sizeof(url)) == -1);
+        ASSERT_TRUE(fb_build_github_url(2, NULL, NULL, NULL, 0, "a\nb", desc, NULL, url, sizeof(url)) == -1);
+        ASSERT_TRUE(fb_build_github_url(2, NULL, NULL, NULL, 0, idea_title, "", NULL, url, sizeof(url)) == 0);
+        char long_note[FB_GITHUB_URL_MAX + 2u];
+        size_t idea_len = FB_GITHUB_URL_MAX - strlen(url);
+        memset(long_note, 'a', sizeof(long_note));
+        long_note[idea_len] = '\0';
+        ASSERT_TRUE(fb_build_github_url(2, NULL, NULL, NULL, 0, idea_title, long_note, NULL, url, sizeof(url)) == 0);
+        ASSERT_TRUE(strlen(url) == FB_GITHUB_URL_MAX);
+        ASSERT_TRUE(fb_build_github_url(2, NULL, NULL, NULL, 0, idea_title, long_note, NULL, url, FB_GITHUB_URL_MAX) == -1);
+        ASSERT_TRUE(url[0] == '\0');
+        long_note[idea_len] = 'a';
+        long_note[idea_len + 1u] = '\0';
+        ASSERT_TRUE(fb_build_github_url(2, NULL, NULL, NULL, 0, idea_title, long_note, NULL, url, sizeof(url)) == -2);
+        ASSERT_TRUE(url[0] == '\0');
+
+        for (size_t i = 0; i < 1000; ++i) memcpy(long_note + i * 3u, "中", 3u);
+        long_note[3000] = '\0';
+        /* A previous Bug draft must not leak its connection or description into a device request. */
+        ASSERT_TRUE(fb_build_github_url(0, brand, model, connections[0], 1, NULL, long_note, env,
+                                       url, sizeof(url)) == 0);
+        ASSERT_TRUE(fb_build_github_url(0, brand, model, NULL, 1, NULL, "", env, after, sizeof(after)) == 0);
+        ASSERT_TRUE(strcmp(url, after) == 0);
+        size_t device_len = strlen(url);
+        ASSERT_TRUE(fb_build_github_url(0, brand, model, NULL, 1, NULL, "", env, url, device_len) == -1);
+        ASSERT_TRUE(url[0] == '\0');
+        ASSERT_TRUE(fb_build_github_url(1, brand, model, connections[0], 1, NULL, long_note, env,
+                                       url, sizeof(url)) == -2);
+        ASSERT_TRUE(url[0] == '\0');
+        url[0] = 'x';
+        ASSERT_TRUE(fb_build_github_url(1, brand, model, connections[0], 1, NULL, desc, env, url, 1) == -1);
+        ASSERT_TRUE(url[0] == '\0');
+    }
+
+    /* A capacity failure leaves both the cursor and every buffer byte untouched. */
+    {
+        char out[16] = "pre";
+        char before[sizeof(out)];
+        memcpy(before, out, sizeof(out));
+        size_t pos = 3;
+        ASSERT_TRUE(fb_url_append_encoded(out, 7, &pos, "a&", 2) == -1);
+        ASSERT_TRUE(pos == 3 && memcmp(out, before, sizeof(out)) == 0);
+        ASSERT_TRUE(fb_url_append_encoded(out, 8, &pos, "a&", 2) == 0);
+        ASSERT_TRUE(pos == 7 && strcmp(out, "prea%26") == 0);
+    }
+}
 
 #define ASSERT_EQ_INT(expected, actual) do { \
     ++g_tests_run; \
@@ -895,7 +1286,7 @@ static void test_merge_json_and_abi(void) {
     char jbuf[1024];
     int jlen = octans_engine_format_json(eng, jbuf, sizeof(jbuf));
     ASSERT_TRUE(jlen > 0);
-    ASSERT_TRUE(strstr(jbuf, "\"api_version\":2") != NULL);
+    ASSERT_TRUE(strstr(jbuf, "\"api_version\":3") != NULL);
     octans_backend_ops_t ops;
     memset(&ops, 0, sizeof(ops));
     octans_engine_bind_ui(eng, &ops);
@@ -903,7 +1294,7 @@ static void test_merge_json_and_abi(void) {
     ASSERT_TRUE(ops.request_quit != NULL);
     octans_engine_destroy(eng);
 
-    ASSERT_EQ_INT(2, OCTANS_UI_API_VERSION);
+    ASSERT_EQ_INT(3, OCTANS_UI_API_VERSION);
     ASSERT_TRUE(sizeof(octans_device_view_t) > 100);
 }
 
@@ -4512,6 +4903,28 @@ static void test_v1223_dareu_a955(void) {
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_compx(cx9, sizeof(cx9), &r));
     ASSERT_EQ_INT(82, r.battery_percent);
+}
+
+/* #163: these are synthetic packed reports, not a calibrated G24 discharge
+ * curve. An INCOTT percentage must survive both transport paths unchanged. */
+static void test_incott_reported_levels(void) {
+    const uint8_t levels[] = {94, 57, 56, 46, 45};
+    for (size_t i = 0; i < sizeof(levels); ++i) {
+        for (int charging = 0; charging <= 1; ++charging) {
+            const uint8_t raw = (uint8_t)(levels[i] | (charging ? 0x80u : 0u));
+            const uint8_t push[33] = {0x09, raw, 0x24};
+            const uint8_t feature[9] = {0x09, 0x89, raw, 0x01, 0x03, 0x02, 0, 0, 0x5A};
+            octans_proto_reading_t r;
+            octans_reading_init(&r);
+            ASSERT_TRUE(octans_proto_parse_incott_push(push, sizeof(push), &r));
+            ASSERT_EQ_INT(levels[i], r.battery_percent);
+            ASSERT_EQ_INT(charging ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING, r.power_state);
+            octans_reading_init(&r);
+            ASSERT_TRUE(octans_proto_parse_incott(feature, sizeof(feature), &r));
+            ASSERT_EQ_INT(levels[i], r.battery_percent);
+            ASSERT_EQ_INT(charging ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING, r.power_state);
+        }
+    }
 }
 
 static void test_incott_low_power_collections(void) {
@@ -10426,6 +10839,17 @@ static void test_monka_mk6075pro_24g(void) {
 
     ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
 
+    /* #164 X98PRO has the very same Compx descriptor. This proves only
+     * routing, never the model or battery support. Do not use the CX quirk
+     * or actively query the sibling FF04 Feature collection as a keyboard. */
+    ASSERT_TRUE(!octans_proto_is_cx_fa09_receiver(&info));
+    ASSERT_TRUE(!octans_proto_cx_fa09_uses_interrupt_write(&info));
+    octans_hid_info_t sibling = info;
+    sibling.usage_page = 0xFF04u;
+    sibling.input_len = sibling.output_len = 0u;
+    sibling.feature_len = 8u;
+    ASSERT_TRUE(first_matching_variant_info(&sibling) != VAR_KB_MCHOSE_BY);
+
     /* Ensure 20B 3554:FA09 keyboard never matches 17B Compx mouse wildcard */
     for (size_t i = 0; i < g_protocols_count; ++i) {
         if (g_protocols[i].variant == VAR_COMPX_A_OUTPUT) {
@@ -10947,6 +11371,8 @@ static void test_eweadn_smart875(void) {
 }
 
 int main(void) {
+    test_feedback_diagnostics_primitives();
+    test_feedback_fmt_and_send();
     test_dav3_langtu_and_cloud_flight();
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
@@ -10997,6 +11423,7 @@ int main(void) {
     test_v1223_dareu_a955();
     test_aula_sc900_pro_8k();
     test_incott_low_power_collections();
+    test_incott_reported_levels();
     test_aula_sc900_removal();
     test_v1224_issues_batch();
     test_delux_m618xsd();

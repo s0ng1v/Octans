@@ -33,8 +33,20 @@ typedef struct octans_hid_info {
     char group_key[64];      /**< Physical device grouping key (strips mi_XX/colXX). */
 } octans_hid_info_t;
 
+typedef struct octans_hid_topology {
+    uint16_t parent_vid;
+    uint16_t parent_pid;
+    uint16_t parent_rev;
+    uint32_t container_hash;
+    int is_bluetooth;
+    char bus[12];
+} octans_hid_topology_t;
+
 /** Enumerate currently present HID device interfaces safely (uses dwDesiredAccess=0). */
 size_t octans_hid_enumerate(octans_hid_info_t *out, size_t max_count);
+
+/** Resolve privacy-safe physical topology metadata. No device path is returned. */
+int octans_hid_query_topology(const wchar_t *path, octans_hid_topology_t *out);
 
 /** Return 1 if (usage_page, usage) is an OS-exclusive top-level collection. */
 int octans_hid_is_exclusive_usage(uint16_t usage_page, uint16_t usage);

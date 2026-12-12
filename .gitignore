@@ -11,6 +11,7 @@ HaloBattery-main/
 AGENTS.md
 .env
 .env.*
+.secrets/
 
 # Internal dev research notes (publish user-facing docs only)
 docs/01-*.md

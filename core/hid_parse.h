@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 #include "hid_dev.h"
+#include "../include/octans_textbuf.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,6 +24,9 @@ int octans_hid_read_std_battery(octans_hid_dev_t *dev,
 
 /** Dump Input/Output/Feature HidP_VALUE_CAPS to stream for `octans probe --dump`. */
 void octans_hid_dump_caps(octans_hid_dev_t *dev, FILE *out);
+
+/** Same dump written through an in-memory/file text buffer (shared with diagnostics). */
+void octans_hid_dump_caps_tb(octans_hid_dev_t *dev, octans_textbuf_t *tb);
 
 /** Collect unique Feature Report IDs (always starting with 0x00) for safe read-only probing. */
 size_t octans_hid_collect_feature_rids(octans_hid_dev_t *dev, uint8_t *out_rids, size_t max_rids);
