@@ -3316,7 +3316,14 @@ int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_r
         chg = 1;
         is_full = 1;
     } else if (raw > 0u && raw <= 100u) {
-        pct = raw;
+        /* GM3324D Pro (dev_id 0x01) reports 1..10 in 10% steps. Live frames
+         * 0x08 / 0x09 match the vendor utility's 80% / 90%, not 8% / 9%. */
+        if (dev_id == 0x01u && raw <= 10u) {
+            pct = (uint8_t)(raw * 10u);
+            out->is_estimated = 1;
+        } else {
+            pct = raw;
+        }
         chg = (sub == 0x02u || sub == 0x03u || sub == 0x80u);
     } else {
         return 0;
