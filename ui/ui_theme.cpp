@@ -161,11 +161,14 @@ D2D1_COLOR_F GetDeviceAccentColor(const octans_device_view_t &dev, const ThemePa
      *   > 40%      : Emerald     (#34DE89)
      *   Charging   : Sky Blue    (#38BDF8)
      *   Full       : Emerald     (#34DE89) */
-    if (IsDeviceMuted(dev) || dev.battery_percent < 0) {
+    if (IsDeviceMuted(dev)) {
         return pal.ring_muted;
     }
     if (dev.power_state == OCTANS_PWR_CHARGING) {
         return HexColor(0x38BDF8, 1.0f);
+    }
+    if (dev.battery_percent < 0) {
+        return pal.ring_muted;
     }
     if (dev.power_state == OCTANS_PWR_FULL) {
         return HexColor(0x34DE89, 1.0f);
@@ -182,7 +185,7 @@ D2D1_COLOR_F GetDeviceAccentColor(const octans_device_view_t &dev, const ThemePa
 LiquidGradientColors GetDeviceLiquidColors(const octans_device_view_t &dev, const ThemePalette &pal) {
     (void)pal;
     LiquidGradientColors c = {};
-    if (IsDeviceMuted(dev) || dev.battery_percent < 0) {
+    if (IsDeviceMuted(dev)) {
         c.top       = HexColor(0xB4B4BC, 0.72f);
         c.mid       = HexColor(0x8E8E93, 0.72f);
         c.bot       = HexColor(0x6E6E73, 0.72f);
@@ -195,6 +198,13 @@ LiquidGradientColors GetDeviceLiquidColors(const octans_device_view_t &dev, cons
         c.mid       = HexColor(0x38BDF8, 1.0f);
         c.bot       = HexColor(0x0EA5E9, 1.0f);
         c.wave_back = HexColor(0xCBEFFF, 1.0f);
+        return c;
+    }
+    if (dev.battery_percent < 0) {
+        c.top       = HexColor(0xB4B4BC, 0.72f);
+        c.mid       = HexColor(0x8E8E93, 0.72f);
+        c.bot       = HexColor(0x6E6E73, 0.72f);
+        c.wave_back = HexColor(0xD4D4D8, 0.50f);
         return c;
     }
     if (dev.power_state == OCTANS_PWR_FULL) {

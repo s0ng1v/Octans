@@ -3276,6 +3276,7 @@ int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_r
         {0x4Eu, 'A', "X3 Max"},
         {0xBEu, 'A', "X11 Pro"},
         {0x07u, 'A', "X11 SE"},
+        {0x0Eu, 'A', "G3 Pro"},
         {0x41u, 'I', "IN6"},
         {0x42u, 'I', "IN9"},
         {0x71u, 'I', "IN10 Pro"},
@@ -3301,6 +3302,7 @@ int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_r
     uint8_t pct = 0;
     int chg = 0;
     int is_full = 0;
+    int unknown_pct = 0;
     if (dev_id == 0x10u) {
         /* X6/R1 gen (0x10): byte 3 is DPI stage, byte 4 is 1..10 battery step; no charging flag */
         if (raw == 0u || raw > 10u) return 0;
@@ -3310,6 +3312,10 @@ int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_r
         pct = (uint8_t)(raw * 10u);
         out->is_estimated = 1;
         chg = (sub == 0x02u || sub == 0x03u || sub == 0x80u);
+    } else if (dev_id == 0x0Eu && out->conn == OCTANS_CONN_WIRED && sub == 0x03u && raw <= 100u) {
+        /* Attack Shark G3 Pro (0x0E) keeps its level byte frozen while charging on the USB cable. */
+        unknown_pct = 1;
+        chg = 1;
     } else if (sub == 0x02u && dev_id != 0x4Eu) {
         /* INPHIC HUB / X11: sub=0x02 means charge complete (100%); X3 Max (0x4E) uses 0x02 for charging */
         pct = 100u;
@@ -3325,13 +3331,18 @@ int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_r
     if (dev_id != 0x10u && known_name && len >= 8u && (buf[5] != 0u || buf[6] != 0u || buf[7] != 0u)) {
         chg = 1;
     }
+    if (dev_id == 0x0Eu && out->conn == OCTANS_CONN_WIRED && chg && !is_full) {
+        unknown_pct = 1;
+    }
 
-    out->battery_percent = (int8_t)pct;
+    out->battery_percent = unknown_pct ? -1 : (int8_t)pct;
     out->power_state = is_full ? OCTANS_PWR_FULL
                      : (chg ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
     if (known_name && (!out->name[0] ||
         wstr_contains_ascii_nocase(out->name, "Wireless Mouse") ||
-        wstr_contains_ascii_nocase(out->name, "2.4G"))) {
+        wstr_contains_ascii_nocase(out->name, "2.4G") ||
+        (dev_id == 0x0Eu && (wstr_contains_ascii_nocase(out->name, "G3PRO") ||
+                             wstr_contains_ascii_nocase(out->name, "G3 Pro"))))) {
         const char *pfx = (k_beken_models[match_idx].brand == 'A') ? "Attack Shark " : "Inphic ";
         copy_ascii_to_wide(out->name, 64, pfx);
         size_t plen = wcslen(out->name);
@@ -6983,6 +6994,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         }
     }
     if (e->variant == VAR_INDEP_BEKEN_PUSH) {
+        if (info->is_bluetooth) return 0;
         /* Inphic 1D57:FA65 rev 0x16 uses UP=0x000A for push and UP=0xFF00 for config write;
          * only rev 0x18 reads status push from UP=0xFF00 (verified in Inphic.exe 0x409E20/0x40A370). */
         if (up == 0xFF00u && pid == 0xFA65u && info->version != 0u && (info->version & 0xFFu) != 0x18u) {
@@ -6992,7 +7004,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         if (pid == 0xFFFFu &&
             (info->pid == 0xFA60u || info->pid == 0xFA62u || info->pid == 0xFA65u ||
              info->pid == 0xFA50u || info->pid == 0xFA55u || info->pid == 0xFA56u ||
-             info->pid == 0xFA61u)) {
+             info->pid == 0xFA61u || info->pid == 0x212Cu)) {
             return 0;
         }
     }
@@ -7658,10 +7670,11 @@ static int run_passive_listen_live(const proto_entry_t *e,
     if (e->family == FAM_KEYBOARD && e->variant == VAR_KB_KEYCHRON_BEACON && dur < 1200u) {
         dur = 1200u;
     }
-    /* Beken 0x1D57 passive push (Inphic IN10 / In9 Pro / Attack Shark) emits a 2.0 s heartbeat.
-     * Wait out one full period + margin (returns immediately once the first valid push arrives). */
-    if (e->family == FAM_INDEP && e->variant == VAR_INDEP_BEKEN_PUSH && dur < 2300u) {
-        dur = 2300u;
+    /* Beken 0x1D57 passive push emits a 2.0 s heartbeat on most models and ~4.0 s on Attack Shark
+     * G3 Pro over 1D57:FA60. Wait out one full period + margin (returns immediately on first push). */
+    if (e->family == FAM_INDEP && e->variant == VAR_INDEP_BEKEN_PUSH) {
+        uint32_t min_dur = (info->pid == 0xFA60u) ? 4500u : 2300u;
+        if (dur < min_dur) dur = min_dur;
     }
     /* AULA G9 headset (C-Media receiver) pushes one status frame per second and ignores host
      * writes, so the listen window must span a full heartbeat period. */
@@ -7676,7 +7689,8 @@ static int run_passive_listen_live(const proto_entry_t *e,
     while (GetTickCount64() < deadline) {
         uint8_t buf[128];
         int n = octans_hid_read_input(&dev, buf, sizeof(buf), 80);
-        if (n <= 0) continue;
+        if (n < 0) break;
+        if (n == 0) continue;
         if (push_only) {
             ok = octans_parse_rapoo_v2_push(buf, (size_t)n, out);
             if (ok) break;

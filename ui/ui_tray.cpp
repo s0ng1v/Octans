@@ -306,7 +306,7 @@ static HICON RenderTrayIcon(
                     : HexColor(0x1E2430, muted_dev ? 0.42f : 0.82f);
 
                 D2D1_COLOR_F num_col = GetDeviceAccentColor(*dev, pal, TRAY_STYLE_QUASAR);
-                if (!muted_dev && dev->battery_percent >= 0) {
+                if (!muted_dev && (dev->battery_percent >= 0 || dev->power_state == OCTANS_PWR_CHARGING)) {
                     if (!tb_dark) {
                         if (dev->power_state == OCTANS_PWR_CHARGING) {
                             num_col = HexColor(0x14B4FF, 1.0f);
@@ -527,7 +527,7 @@ static HICON RenderTrayIcon(
                     : (tb_dark ? HexColor(0xF2F4F8, 0.98f) : HexColor(0x2F3746, 0.96f));
 
                 D2D1_COLOR_F num_col = GetDeviceAccentColor(*dev, pal, TRAY_STYLE_PULSAR);
-                if (!muted_dev && dev->battery_percent >= 0) {
+                if (!muted_dev && (dev->battery_percent >= 0 || dev->power_state == OCTANS_PWR_CHARGING)) {
                     if (!tb_dark) {
                         if (dev->power_state == OCTANS_PWR_CHARGING) {
                             num_col = HexColor(0x14B4FF, 1.0f);
@@ -902,7 +902,11 @@ static void FormatSingleDeviceLine(const octans_device_view_t &d, wchar_t *line,
             _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, Tr(STR_PWR_SLEEPING));
         }
     } else if (d.power_state == OCTANS_PWR_CHARGING) {
-        _snwprintf(line, cap - 1, L"%ls%ls: %d%% (%ls)", nl, nm, static_cast<int>(d.battery_percent), Tr(STR_PWR_CHARGING));
+        if (d.battery_percent >= 0) {
+            _snwprintf(line, cap - 1, L"%ls%ls: %d%% (%ls)", nl, nm, static_cast<int>(d.battery_percent), Tr(STR_PWR_CHARGING));
+        } else {
+            _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, Tr(STR_PWR_CHARGING));
+        }
     } else if (d.battery_percent >= 0) {
         _snwprintf(line, cap - 1, L"%ls%ls: %d%%", nl, nm, static_cast<int>(d.battery_percent));
     } else {

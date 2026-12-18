@@ -5791,6 +5791,194 @@ static void test_v1219_inphic_in10_and_beken(void) {
         }
     }
     ASSERT_EQ_INT(1, wired_hit);
+
+    /* 4. Attack Shark G3 Pro (model 0x0E on 1D57:FA60 + wired 1D57:212C) */
+    const uint8_t g3pro_24g[5] = {0x03, 0x0E, 0x40, 0x01, 0x4F};
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(r.name, L"2.4G Wireless Device");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(g3pro_24g, sizeof(g3pro_24g), &r));
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(79, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(0, r.is_estimated);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"Attack Shark G3 Pro"));
+
+    const uint8_t g3pro_24g_chg[5] = {0x03, 0x0E, 0x40, 0x03, 0x51};
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(g3pro_24g_chg, sizeof(g3pro_24g_chg), &r));
+    ASSERT_EQ_INT(81, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    const uint8_t g3pro_wired[5] = {0x03, 0x0E, 0x40, 0x03, 0x51};
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    wcscpy(r.name, L"G3PRO Mouse");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(g3pro_wired, sizeof(g3pro_wired), &r));
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"Attack Shark G3 Pro"));
+
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    wcscpy(r.name, L"Attack Shark G3 Pro (Wired)");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(g3pro_wired, sizeof(g3pro_wired), &r));
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"Attack Shark G3 Pro"));
+
+    const uint8_t g3pro_wired_zero[5] = {0x03, 0x0E, 0x40, 0x03, 0x00};
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(g3pro_wired_zero, sizeof(g3pro_wired_zero), &r));
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    const uint8_t g3pro_wired_full[5] = {0x03, 0x0E, 0x40, 0x02, 0x51};
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(g3pro_wired_full, sizeof(g3pro_wired_full), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    const uint8_t g3pro_zero[5] = {0x03, 0x0E, 0x40, 0x01, 0x00};
+    const uint8_t g3pro_over[5] = {0x03, 0x0E, 0x40, 0x01, 0x65};
+    const uint8_t g3pro_wired_over[5] = {0x03, 0x0E, 0x40, 0x03, 0x65};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_beken_push(g3pro_zero, sizeof(g3pro_zero), &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_beken_push(g3pro_over, sizeof(g3pro_over), &r));
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(0, octans_proto_parse_beken_push(g3pro_wired_over, sizeof(g3pro_wired_over), &r));
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x1D57u; info.pid = 0x212Cu; info.usage_page = 0x000Au; info.usage = 0x0000u; info.interface_num = 2;
+    int g3pro_wired_hits = 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+            ASSERT_EQ_INT((int)VAR_INDEP_BEKEN_PUSH, (int)g_protocols[i].variant);
+            ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)g_protocols[i].conn);
+            ASSERT_TRUE((g_protocols[i].flags & PROTO_F_WIRED) != 0);
+            g3pro_wired_hits++;
+        }
+    }
+    ASSERT_EQ_INT(1, g3pro_wired_hits);
+
+    static const struct {
+        uint16_t up;
+        uint16_t u;
+        int iface;
+        int bt;
+    } k_g3pro_neg[] = {
+        {0x000Au, 0x0000u, 1, 0},
+        {0xFF00u, 0x0001u, 2, 0},
+        {0x000Au, 0x0000u, 2, 1},
+    };
+    for (size_t k = 0; k < sizeof(k_g3pro_neg) / sizeof(k_g3pro_neg[0]); ++k) {
+        memset(&info, 0, sizeof(info));
+        info.vid = 0x1D57u;
+        info.pid = 0x212Cu;
+        info.usage_page = k_g3pro_neg[k].up;
+        info.usage = k_g3pro_neg[k].u;
+        info.interface_num = k_g3pro_neg[k].iface;
+        info.is_bluetooth = k_g3pro_neg[k].bt;
+        int neg_hits = 0;
+        for (size_t i = 0; i < g_protocols_count; ++i) {
+            if (octans_proto_matches_iface(&g_protocols[i], &info)) neg_hits++;
+        }
+        ASSERT_EQ_INT(0, neg_hits);
+    }
+
+    /* Shared 0x1D57 regressions: FA60 wireless single match & non-G3 Pro wired % preserved */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x1D57u; info.pid = 0xFA60u; info.usage_page = 0x000Au; info.usage = 0x0000u; info.interface_num = 2;
+    int fa60_hits = 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+            ASSERT_EQ_INT((int)VAR_INDEP_BEKEN_PUSH, (int)g_protocols[i].variant);
+            ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)g_protocols[i].conn);
+            ASSERT_EQ_INT(0, (int)(g_protocols[i].flags & PROTO_F_WIRED));
+            fa60_hits++;
+        }
+    }
+    ASSERT_EQ_INT(1, fa60_hits);
+
+    const uint8_t x11_wired[5] = {0x03, 0x55, 0x40, 0x03, 0x46};
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(x11_wired, sizeof(x11_wired), &r));
+    ASSERT_EQ_INT(70, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    const uint8_t x3max_wired[5] = {0x03, 0x4E, 0x40, 0x03, 0x3C};
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(x3max_wired, sizeof(x3max_wired), &r));
+    ASSERT_EQ_INT(60, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* 8-byte wired G3 Pro frame with charging signaled in trailing bytes buf[5..7] */
+    const uint8_t g3pro_wired_8b[8] = {0x03, 0x0E, 0x40, 0x01, 0x51, 0x01, 0x00, 0x00};
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(g3pro_wired_8b, sizeof(g3pro_wired_8b), &r));
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* Merge lifecycle: 2.4G -> wired charging -> single unified slot */
+    octans_merge_state_t g3_merge;
+    octans_merge_init(&g3_merge);
+    octans_proto_reading_t rx_rd;
+    octans_reading_init(&rx_rd);
+    rx_rd.vid = 0x1D57u; rx_rd.pid = 0xFA60u;
+    rx_rd.kind = OCTANS_DEV_MOUSE; rx_rd.conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(rx_rd.brand, L"Attack Shark");
+    wcscpy(rx_rd.name, L"2.4G Wireless Device");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(g3pro_24g, sizeof(g3pro_24g), &rx_rd));
+    octans_merge_apply(&g3_merge, &rx_rd, 1, 1000);
+
+    octans_proto_reading_t wired_rd;
+    octans_reading_init(&wired_rd);
+    wired_rd.vid = 0x1D57u; wired_rd.pid = 0x212Cu;
+    wired_rd.kind = OCTANS_DEV_MOUSE; wired_rd.conn = OCTANS_CONN_WIRED;
+    wcscpy(wired_rd.brand, L"Attack Shark");
+    wcscpy(wired_rd.name, L"G3PRO Mouse");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(g3pro_wired, sizeof(g3pro_wired), &wired_rd));
+    octans_merge_apply(&g3_merge, &wired_rd, 1, 2000);
+
+    octans_device_view_t g3_views[2];
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&g3_merge, g3_views, 2));
+    ASSERT_EQ_INT(0, strcmp("dev:1d57:attacksharkg3pro", g3_views[0].id));
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, g3_views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, g3_views[0].power_state);
+    ASSERT_EQ_INT(-1, g3_views[0].battery_percent);
+    ASSERT_EQ_INT(0, wcscmp(g3_views[0].name, L"Attack Shark G3 Pro"));
+
+    /* Merge lifecycle: reverse sequential order (wired -> 2.4G) */
+    octans_merge_init(&g3_merge);
+    octans_merge_apply(&g3_merge, &wired_rd, 1, 1000);
+    octans_merge_apply(&g3_merge, &rx_rd, 1, 2000);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&g3_merge, g3_views, 2));
+    ASSERT_EQ_INT(0, strcmp("dev:1d57:attacksharkg3pro", g3_views[0].id));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, g3_views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, g3_views[0].power_state);
+    ASSERT_EQ_INT(79, g3_views[0].battery_percent);
+    ASSERT_EQ_INT(0, wcscmp(g3_views[0].name, L"Attack Shark G3 Pro"));
+
+    /* Merge lifecycle: simultaneous tick (2.4G + wired) in both enumeration orders */
+    const octans_proto_reading_t sim_a[2] = {rx_rd, wired_rd};
+    const octans_proto_reading_t sim_b[2] = {wired_rd, rx_rd};
+    for (int ord = 0; ord < 2; ++ord) {
+        octans_merge_init(&g3_merge);
+        octans_merge_apply(&g3_merge, ord == 0 ? sim_a : sim_b, 2, 1000);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&g3_merge, g3_views, 2));
+        ASSERT_EQ_INT(0, strcmp("dev:1d57:attacksharkg3pro", g3_views[0].id));
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, g3_views[0].conn);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, g3_views[0].power_state);
+        ASSERT_EQ_INT(-1, g3_views[0].battery_percent);
+        ASSERT_EQ_INT(0, wcscmp(g3_views[0].name, L"Attack Shark G3 Pro"));
+    }
 }
 
 static void test_delux_m618xsd(void) {
