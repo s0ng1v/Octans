@@ -828,6 +828,11 @@ size_t octans_hidpp_poll_all(const octans_merge_state_t *schedule,
                 short_if = &ifaces[j];
             } else if (ifaces[j].usage_page == 0xFF43u && ifaces[j].usage == 0x0202u && ifaces[j].output_len >= 20) {
                 long_if = &ifaces[j];
+            } else if (ifaces[j].pid == 0xC54Fu && ifaces[j].usage_page == 0xFF43u) {
+                if (ifaces[j].usage == 0x0302u && ifaces[j].output_len >= 20 && ifaces[j].input_len >= 20)
+                    long_if = &ifaces[j];
+                else if (ifaces[j].usage == 0x0301u && ifaces[j].output_len >= 7 && ifaces[j].input_len >= 7)
+                    short_if = &ifaces[j];
             } else if (ifaces[j].pid == 0x0AC4u && ifaces[j].usage_page == 0x000Cu && ifaces[j].output_len >= 20) {
                 long_if = &ifaces[j];
             }
@@ -855,10 +860,21 @@ size_t octans_hidpp_poll_all(const octans_merge_state_t *schedule,
         size_t added_this_group = 0;
 
         if (is_rx) {
-            for (uint8_t slot = 1; slot <= 6 && count < max_out; ++slot) {
+            const int local_mouse = long_if->pid == 0xC54Fu && long_if->usage_page == 0xFF43u && long_if->usage == 0x0302u;
+            for (uint8_t slot = 1; slot <= (local_mouse ? 1u : 6u) && count < max_out; ++slot) {
                 if (octans_merge_deferred(schedule, long_if->group_key, slot)) continue;
                 octans_proto_reading_t r;
                 if (hidpp_query_slot(&ch, long_if, slot, 1, 0, &r)) {
+                    if (local_mouse) {
+                        uint32_t key = 2166136261u;
+                        for (const char *p = long_if->group_key; *p; ++p)
+                            key = (key ^ (uint8_t)*p) * 16777619u;
+                        snprintf(r.stable_id, sizeof(r.stable_id), "c54f:%08x:%u", (unsigned)key, (unsigned)slot);
+                        r.merge_by_stable_id = 1;
+                        if (r.kind == OCTANS_DEV_UNKNOWN) r.kind = OCTANS_DEV_MOUSE;
+                        if (!r.name[0] || !wcscmp(r.name,L"USB Receiver") || !wcscmp(r.name,L"Logitech Device"))
+                            wcscpy(r.name,L"PRO X3 SUPERSTRIKE");
+                    }
                     r.poll_channel = slot;
                     out[count++] = r;
                     ++added_this_group;
