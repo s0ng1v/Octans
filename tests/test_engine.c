@@ -13697,6 +13697,20 @@ static void test_isolated_receivers(void) {
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, reading.power_state);
     battery[20] = 0xE5;
     ASSERT_TRUE(!octans_proto_parse_vgn_kc2_battery(battery, 64, &reading));
+
+    /* JD Jingzao JZ M5 uses the same 362D:D107 / 0xFFC1 MI_01 wire format. */
+    info.vid = 0x362Du;
+    info.pid = 0xD107u;
+    info.usage_page = 0xFFC1u;
+    info.usage = 0x0001u;
+    info.interface_num = 1;
+    info.input_len = info.output_len = 64u;
+    info.feature_len = 0u;
+    info.is_bluetooth = 0;
+    info.is_system_exclusive = 0;
+    ASSERT_EQ_INT(VAR_INDEP_VGN_KC2, first_matching_variant_two_pass(&info));
+    info.interface_num = 0;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
 }
 
 static void test_oyrein_pong_zero(void) {
