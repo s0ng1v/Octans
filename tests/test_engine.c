@@ -1386,6 +1386,37 @@ static void test_keyboards_and_independent(void) {
     ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_off, 8, &r));
     ASSERT_EQ_INT(1, r.offline);
 
+    /* ThundeRobot ML7 (Shinetek AA55CC33 mouse, 1A2C:8FFF dongle) */
+    uint8_t ml7_req[65];
+    octans_proto_build_shinetek_ml7(0xBCu, ml7_req);
+    ASSERT_EQ_INT(0x00, ml7_req[0]);
+    ASSERT_EQ_INT(0x2B, ml7_req[1]);
+    ASSERT_EQ_INT(0xAA, ml7_req[2]);
+    ASSERT_EQ_INT(0x55, ml7_req[3]);
+    ASSERT_EQ_INT(0xCC, ml7_req[4]);
+    ASSERT_EQ_INT(0x33, ml7_req[5]);
+    ASSERT_EQ_INT(0x03, ml7_req[6]);
+    ASSERT_EQ_INT(0xBC, ml7_req[7]);
+
+    const uint8_t ml7_dis[8] = {0x00, 0xAA, 0x55, 0xCC, 0x33, 0xFD, 0x22, 0x01}; /* 34% discharging */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_shinetek_ml7(ml7_dis, sizeof(ml7_dis), &r));
+    ASSERT_EQ_INT(34, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    const uint8_t ml7_chg[8] = {0x00, 0xAA, 0x55, 0xCC, 0x33, 0xFD, 0x2B, 0x01}; /* 43%, byte7 still 0x01 */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_shinetek_ml7(ml7_chg, sizeof(ml7_chg), &r));
+    ASSERT_EQ_INT(43, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    const uint8_t ml7_kbd[8] = {0x00, 0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x50, 0x01}; /* keyboard 0x0E must NOT match */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_shinetek_ml7(ml7_kbd, sizeof(ml7_kbd), &r));
+
+    const uint8_t ml7_bad[8] = {0x00, 0xAA, 0x55, 0xCC, 0x33, 0xFD, 101u, 0x01}; /* pct > 100 */
+    ASSERT_EQ_INT(0, octans_proto_parse_shinetek_ml7(ml7_bad, sizeof(ml7_bad), &r));
+
     /* Razer PA Headset (BlackShark V2 Pro 2023 / Barracuda Pro) & BSV2 2020 */
     uint8_t rz_pa_req[64];
     octans_proto_build_razer_pa(0x21u, 0x03u, rz_pa_req);

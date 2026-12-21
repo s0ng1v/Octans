@@ -1766,6 +1766,43 @@ int octans_proto_parse_semico_aa55(const uint8_t *buf, size_t len, octans_proto_
     return 1;
 }
 
+void octans_proto_build_shinetek_ml7(uint8_t cmd, uint8_t out65[65]) {
+    if (!out65) return;
+    memset(out65, 0, 65);
+    out65[0] = 0x00u; /* report id */
+    out65[1] = 0x2Bu; /* ML7 query length marker */
+    out65[2] = 0xAAu;
+    out65[3] = 0x55u;
+    out65[4] = 0xCCu;
+    out65[5] = 0x33u;
+    out65[6] = 0x03u; /* ML7 query sub-command */
+    out65[7] = cmd;
+}
+
+int octans_proto_parse_shinetek_ml7(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || len < 8u || !out) return 0;
+    const uint8_t *p = NULL;
+    if (buf[0] == 0xAAu && buf[1] == 0x55u && buf[2] == 0xCCu && buf[3] == 0x33u) {
+        p = buf;
+    } else if (len >= 8u && buf[0] == 0x00u &&
+               buf[1] == 0xAAu && buf[2] == 0x55u && buf[3] == 0xCCu && buf[4] == 0x33u) {
+        p = buf + 1;
+    } else {
+        return 0;
+    }
+    /* The AA55CC33 header is shared with the Semico keyboards (status answer 0x0E); the ML7
+     * mouse reports its battery level under command byte 0xFD. */
+    if (p[4] != 0xFDu) return 0;
+    uint8_t pct = p[5];
+    if (pct > 100u) return 0;
+    out->battery_percent = (int8_t)pct;
+    /* byte7 is a fixed 0x01 on the ML7 (verified identical while charging and discharging), so
+     * no charging state is encoded; a wireless mouse on its 2.4G dongle is discharging. */
+    out->power_state = OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_keyboard(const uint8_t *buf,
                                 size_t len,
                                 octans_proto_variant_t var,
@@ -6197,6 +6234,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
 
     case VAR_INDEP_MACHENIKE_ITON:
         return octans_proto_parse_machenike_iton(buf, len, out);
+
+    case VAR_INDEP_SHINETEK_AA55CC33:
+        return octans_proto_parse_shinetek_ml7(buf, len, out);
 
     case VAR_INDEP_INCOTT_09:
         return octans_proto_parse_incott(buf, len, out);
@@ -10741,6 +10781,21 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 req[0] = octans_dec8(OCTANS_ENC8(0xA0u, 134), 134u);
                 req[1] = cmds[ci];
                 ok = hid_query_out_parse(&dev, req, olen, 4, 180u, 3, octans_proto_parse_machenike_iton, out);
+            }
+        } else if (e->variant == VAR_INDEP_SHINETEK_AA55CC33 && dev.output_len >= 65u && dev.can_read) {
+            /* ThundeRobot ML7: same AA55CC33 magic as the Semico keyboards but a different query
+             * shape (0x2B .. 0x03) and a 0xFD status answer. Try the verified command set. */
+            static const uint8_t ml7_cmds[] = { 0xBCu, 0x04u, 0x10u, 0x28u, 0x34u,
+                                                0x40u, 0x5Cu, 0x70u, 0x7Cu, 0x88u };
+            for (int ci = 0; ci < (int)(sizeof(ml7_cmds) / sizeof(ml7_cmds[0])) && !ok; ++ci) {
+                octans_proto_build_shinetek_ml7(ml7_cmds[ci], req);
+                if (hid_write_intr_or_out(&dev, req, 65u) != 0) break;
+                for (int t = 0; t < 6 && !ok; ++t) {
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 600u);
+                    if (n <= 0) continue;
+                    if (octans_proto_parse_shinetek_ml7(resp, (size_t)n, out)) { ok = 1; break; }
+                    if (debug_log) dbg_hex("ml7", resp, n);
+                }
             }
         } else if (e->variant == VAR_INDEP_INCOTT_09 && dev.feature_len >= 9u) {
             size_t flen = (dev.feature_len <= sizeof(req)) ? dev.feature_len : 64u;

@@ -156,6 +156,7 @@ typedef enum octans_proto_variant {
     VAR_INDEP_NORDIC_GEN,
     VAR_INDEP_LOGI_ASTRO,
     VAR_INDEP_MACHENIKE_ITON,
+    VAR_INDEP_SHINETEK_AA55CC33,
     VAR_INDEP_INCOTT_09,
     VAR_INDEP_BEKEN_PUSH,
     VAR_INDEP_BLOODY_8K,
@@ -2476,6 +2477,11 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("ThundeRobot", "ThundeRobot X7s Pro Max", 0x3973, 0x0213, 0xFFA0, 0x0002, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_MACHENIKE_ITON,
      TX_OUTPUT_INTR, 0xA0, 64, 0xA1, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* ThundeRobot ML7 (Shinetek AA55CC33 2.4G dongle; shares 1A2C:8FFF with the Semico keyboards,
+     * but the mouse status answer uses command byte 0xFD) */
+    OCTANS_PROTO("ThundeRobot", "ThundeRobot ML7", 0x1A2C, 0x8FFF, 0xFF02, 0x0002, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_SHINETEK_AA55CC33,
+     TX_OUTPUT_INTR, 0x00, 65, 0xFD, CURVE_NONE, PROTO_F_DRAIN_FIRST),
     /* AULA SC900 Pro 8K & INCOTT G23 Pro: shared PixArt 093A:522C/622C persistent 0x09 push */
     OCTANS_PROTO("AULA", "SC900 Pro", 0x093A, 0x522C, 0xFF05, 0x0001, 3,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_AULA_SC900,
