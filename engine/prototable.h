@@ -271,7 +271,8 @@ typedef enum octans_proto_variant {
     VAR_RAZER_MABEL,
     VAR_SINO_LUNAFURY,
     VAR_INDEP_LOGI_PRO_X2,
-    VAR_INDEP_DAREU_A3
+    VAR_INDEP_DAREU_A3,
+    VAR_INDEP_XIAOMI_X1
 } octans_proto_variant_t;
 
 enum {
@@ -2906,6 +2907,16 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Xiaomi", "Xiaomi Wireless Mouse 4 Pro (BT)", 0x2717, 0x5111, 0xFFEF, 0x0000, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_BLUETOOTH, FAM_INDEP, VAR_INDEP_XIAOMI_M002,
      TX_FEATURE, 0x05, 64, 0x16, CURVE_NONE, PROTO_F_NONE),
+    /* Xiaomi Mouse X1 (XiaoMiMouseLibrary.dll in Xiaomi G-HUB):
+     * MI_02 UP=0xFFFF:0x0001 65B Feature Report 0x00, cmd [08 81 01 <target>]
+     * (<target>=0x02 for 2.4G 2717:50A5, 0x00 for wired 2717:50A6) + LE16 sum at [63..64];
+     * reply has status 0x01 at [1], command echo at [2..5], battery 1..100 at [7]. */
+    OCTANS_PROTO("Xiaomi", "Xiaomi Mouse X1", 0x2717, 0x50A5, 0xFFFF, 0x0001, 2,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_XIAOMI_X1,
+     TX_FEATURE, 0x00, 65, 0x01, CURVE_NONE, PROTO_F_NONE),
+    OCTANS_PROTO("Xiaomi", "Xiaomi Mouse X1", 0x2717, 0x50A6, 0xFFFF, 0x0001, 2,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_XIAOMI_X1,
+     TX_FEATURE, 0x00, 65, 0x01, CURVE_NONE, PROTO_F_WIRED),
     /* TOGAR CDevG5KB wired Feature command. The variant checks the vendor collection. */
     OCTANS_PROTO("TOGAR", "TOGAR T9", 0x258A, 0x00FD, 0x0000, 0x0000, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_WIRED, FAM_KEYBOARD, VAR_KB_TOGAR_T9,

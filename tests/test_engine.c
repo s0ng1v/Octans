@@ -14062,6 +14062,117 @@ static void test_dareu_a3(void) {
     ASSERT_TRUE(!octans_proto_parse_dareu_a3(dfu,64,&r));
 }
 
+static void test_xiaomi_mouse_x1(void) {
+    octans_hid_info_t h = {
+        .vid = 0x2717u, .pid = 0x50A5u, .usage_page = 0xFFFFu, .usage = 0x0001u,
+        .interface_num = 2, .input_len = 0u, .output_len = 0u, .feature_len = 65u,
+        .manufacturer = L"XiaoMi", .product = L"XiaoMi Mouse X1"
+    };
+    const proto_entry_t *p24 = unique_protocol_entry(&h);
+    ASSERT_TRUE(p24 && p24->variant == VAR_INDEP_XIAOMI_X1 && p24->conn == OCTANS_CONN_DONGLE_24G);
+    if (!p24) return;
+
+    /* Wired 2717:50A6 matches wired row only */
+    octans_hid_info_t hw = h;
+    hw.pid = 0x50A6u;
+    const proto_entry_t *pw = unique_protocol_entry(&hw);
+    ASSERT_TRUE(pw && pw->variant == VAR_INDEP_XIAOMI_X1 && pw->conn == OCTANS_CONN_WIRED &&
+                (pw->flags & PROTO_F_WIRED) != 0);
+    if (!pw) return;
+
+    /* Negative guards: MI_01 FEAT=64 sibling, wrong caps, BT, system-exclusive, M002 PID */
+    octans_hid_info_t bad = h;
+    bad.interface_num = 1; bad.feature_len = 64u;
+    ASSERT_TRUE(!octans_proto_matches_iface(p24, &bad));
+    bad = h; bad.feature_len = 64u;
+    ASSERT_TRUE(!octans_proto_matches_iface(p24, &bad));
+    bad = h; bad.input_len = 15u;
+    ASSERT_TRUE(!octans_proto_matches_iface(p24, &bad));
+    bad = h; bad.output_len = 65u;
+    ASSERT_TRUE(!octans_proto_matches_iface(p24, &bad));
+    bad = h; bad.is_bluetooth = 1;
+    ASSERT_TRUE(!octans_proto_matches_iface(p24, &bad));
+    bad = h; bad.is_system_exclusive = 1;
+    ASSERT_TRUE(!octans_proto_matches_iface(p24, &bad));
+    bad = h; bad.usage_page = 0xFFEFu; bad.usage = 0x0000u;
+    ASSERT_TRUE(!octans_proto_matches_iface(p24, &bad));
+    bad = h; bad.pid = 0x5110u;
+    ASSERT_TRUE(!octans_proto_matches_iface(p24, &bad));
+    ASSERT_TRUE(!octans_proto_matches_iface(pw, &h));
+
+    /* Request builders (2.4G target=0x02 sum=0x008C; wired target=0x00 sum=0x008A) */
+    uint8_t req24[65], reqw[65];
+    octans_proto_build_xiaomi_x1(0, req24);
+    ASSERT_EQ_INT(0x00, req24[0]);
+    ASSERT_EQ_INT(0x00, req24[1]);
+    ASSERT_EQ_INT(0x08, req24[2]);
+    ASSERT_EQ_INT(0x81, req24[3]);
+    ASSERT_EQ_INT(0x01, req24[4]);
+    ASSERT_EQ_INT(0x02, req24[5]);
+    ASSERT_EQ_INT(0x8C, req24[63]);
+    ASSERT_EQ_INT(0x00, req24[64]);
+
+    octans_proto_build_xiaomi_x1(1, reqw);
+    ASSERT_EQ_INT(0x00, reqw[5]);
+    ASSERT_EQ_INT(0x8A, reqw[63]);
+    ASSERT_EQ_INT(0x00, reqw[64]);
+
+    /* Live 2.4G discharging capture: 00 01 08 81 01 02 00 43 ... D0 00 -> 67% */
+    octans_proto_reading_t r;
+    uint8_t rsp[65];
+    memset(rsp, 0, sizeof(rsp));
+    rsp[1] = 0x01u; rsp[2] = 0x08u; rsp[3] = 0x81u; rsp[4] = 0x01u; rsp[5] = 0x02u; rsp[7] = 0x43u;
+    rsp[63] = 0xD0u; rsp[64] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiaomi_x1(rsp, sizeof(rsp), 0, &r));
+    ASSERT_EQ_INT(67, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+
+    /* Target mismatch rejected */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi_x1(rsp, sizeof(rsp), 1, &r));
+
+    /* Wired charging (80%) and full (100%) */
+    memset(rsp, 0, sizeof(rsp));
+    rsp[1] = 0x01u; rsp[2] = 0x08u; rsp[3] = 0x81u; rsp[4] = 0x01u; rsp[5] = 0x00u; rsp[7] = 80u;
+    rsp[63] = 0xDBu; rsp[64] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiaomi_x1(rsp, sizeof(rsp), 1, &r));
+    ASSERT_EQ_INT(80, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    rsp[7] = 100u; rsp[63] = 0xEFu; rsp[64] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiaomi_x1(rsp, sizeof(rsp), 1, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Reject busy (0x02), request echo (0x00), G-HUB heartbeat (01 87), bad CRC, 0%, 101%, short */
+    uint8_t busy[65] = {0x00, 0x02, 0x08, 0x81, 0x01, 0x02, 0x00, 0x43};
+    busy[63] = 0xD1u;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi_x1(busy, sizeof(busy), 0, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi_x1(req24, sizeof(req24), 0, &r));
+
+    uint8_t hb[65] = {0x00, 0x01, 0x01, 0x87, 0x04, 0x02, 0x00, 0x12, 0x10};
+    hb[63] = 0xB1u;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi_x1(hb, sizeof(hb), 0, &r));
+
+    rsp[63] ^= 0x01u;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi_x1(rsp, sizeof(rsp), 1, &r));
+
+    memset(rsp, 0, sizeof(rsp));
+    rsp[1] = 0x01u; rsp[2] = 0x08u; rsp[3] = 0x81u; rsp[4] = 0x01u; rsp[5] = 0x02u; rsp[7] = 0u;
+    rsp[63] = 0x8Du;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi_x1(rsp, sizeof(rsp), 0, &r));
+
+    rsp[7] = 101u; rsp[63] = 0xF2u;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi_x1(rsp, sizeof(rsp), 0, &r));
+
+    rsp[7] = 67u; rsp[63] = 0xD0u;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi_x1(rsp, 64u, 0, &r));
+}
+
 static void test_pro_x2(void) {
     octans_hid_info_t h = {.vid=0x046D,.pid=0x0AF7,.version=0x0100,.usage_page=0xFFA0,.usage=1,
         .interface_num=3,.input_len=64,.output_len=64,.product=L"PRO X 2 LIGHTSPEED"};
@@ -14745,6 +14856,7 @@ int main(void) {
     test_rainy75_bus_merge();
     test_oyrein_pong_zero();
     test_dareu_a3();
+    test_xiaomi_mouse_x1();
     test_pro_x2();
     test_atk_dual_mode();
     test_atk_model_identity();

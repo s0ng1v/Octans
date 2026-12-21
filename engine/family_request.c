@@ -4235,6 +4235,45 @@ int octans_proto_parse_xiaomi(const uint8_t *buf, size_t len, octans_proto_readi
     return 1;
 }
 
+/* Xiaomi Mouse X1 (XiaoMiMouseLibrary.dll in Xiaomi G-HUB):
+ * MI_02 UP=0xFFFF:0x0001 65B Feature Report 0x00, cmd [08 81 01 <target>]
+ * (<target>=0x02 for 2.4G 2717:50A5, 0x00 for wired 2717:50A6) + LE16 sum at [63..64].
+ * Reply has status 0x01 at [1] (0x02 = busy/pending), command echo at [2..5],
+ * battery 1..100 at [7], and matching LE16 sum at [63..64]. */
+void octans_proto_build_xiaomi_x1(int is_wired, uint8_t out65[65]) {
+    if (!out65) return;
+    memset(out65, 0, 65u);
+    out65[2] = 0x08u;
+    out65[3] = 0x81u;
+    out65[4] = 0x01u;
+    out65[5] = is_wired ? 0x00u : 0x02u;
+    uint16_t sum = 0u;
+    for (size_t i = 0u; i < 63u; ++i) sum = (uint16_t)(sum + out65[i]);
+    out65[63] = (uint8_t)(sum & 0xFFu);
+    out65[64] = (uint8_t)(sum >> 8);
+}
+
+int octans_proto_parse_xiaomi_x1(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 65u) return 0;
+    uint8_t target = is_wired ? 0x00u : 0x02u;
+    if (buf[0] != 0x00u || buf[1] != 0x01u ||
+        buf[2] != 0x08u || buf[3] != 0x81u || buf[4] != 0x01u || buf[5] != target) {
+        return 0;
+    }
+    uint16_t sum = 0u;
+    for (size_t i = 0u; i < 63u; ++i) sum = (uint16_t)(sum + buf[i]);
+    if (buf[63] != (uint8_t)(sum & 0xFFu) || buf[64] != (uint8_t)(sum >> 8)) return 0;
+    uint8_t pct = buf[7];
+    if (pct < 1u || pct > 100u) return 0;
+    out->battery_percent = (int8_t)pct;
+    out->is_estimated = 0;
+    out->power_state = is_wired
+                     ? (pct >= 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                     : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 void octans_proto_build_finalmouse(uint8_t cmd, uint8_t *out_buf, size_t len) {
     if (!out_buf || len < 4u) return;
     memset(out_buf, 0, len);
@@ -6269,6 +6308,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
     case VAR_INDEP_XIAOMI_M002:
         return octans_proto_parse_xiaomi(buf, len, out);
 
+    case VAR_INDEP_XIAOMI_X1:
+        return octans_proto_parse_xiaomi_x1(buf, len, out->conn == OCTANS_CONN_WIRED, out);
+
     case VAR_INDEP_SKULLCANDY_RACE:
         return octans_proto_parse_skullcandy(buf, len, out);
 
@@ -7069,6 +7111,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_EWEADN_YDX && info->input_len < 6u) return 0;
     /* Xiaomi M002 answers only on its 63B Feature collection; ignore the mouse/keyboard siblings. */
     if (e->variant == VAR_INDEP_XIAOMI_M002 && info->feature_len < 6u) return 0;
+    /* Xiaomi Mouse X1 answers only on its MI_02 65B Feature-only collection; reject MI_01 FEAT=64. */
+    if (e->variant == VAR_INDEP_XIAOMI_X1 &&
+        (info->is_bluetooth || info->is_system_exclusive ||
+         info->feature_len != 65u || info->input_len != 0u || info->output_len != 0u)) {
+        return 0;
+    }
     if (e->variant == VAR_INDEP_VGN_ZHOU &&
         (info->is_bluetooth || info->is_system_exclusive || info->output_len < 64u ||
          info->input_len < 3u)) return 0;
@@ -11342,6 +11390,14 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 Sleep(80);
                 int n = octans_hid_get_feature(&dev, 0x05u, xm, flen);
                 if (n >= 6 && octans_proto_parse_xiaomi(xm, (size_t)n, out)) ok = 1;
+            }
+        } else if (e->variant == VAR_INDEP_XIAOMI_X1 && dev.feature_len == 65u) {
+            int is_wired = (e->flags & PROTO_F_WIRED) != 0;
+            uint8_t x1[65];
+            octans_proto_build_xiaomi_x1(is_wired, x1);
+            for (int att = 0; att < 3 && !ok; ++att) {
+                ok = hid_query_feat_ctx(&dev, x1, 65u, 0x00u, 2, is_wired ? 20u : 40u, 65,
+                                        wrap_parse_family, (void *)e, out);
             }
         } else if (e->variant == VAR_INDEP_XIBERIA_K03S && dev.output_len == 64u &&
                    dev.input_len == 64u && dev.can_read) {

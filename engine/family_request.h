@@ -335,6 +335,8 @@ void octans_proto_build_rose_angel(uint8_t seq, uint8_t out64[64]);
 int octans_proto_parse_rose_angel(const uint8_t *buf, size_t len, uint8_t seq, octans_proto_reading_t *out);
 void octans_proto_build_xiaomi(uint8_t prefix, uint8_t out64[64]);
 int octans_proto_parse_xiaomi(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_xiaomi_x1(int is_wired, uint8_t out65[65]);
+int octans_proto_parse_xiaomi_x1(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 void octans_proto_build_finalmouse(uint8_t cmd, uint8_t *out_buf, size_t len);
 int octans_proto_parse_finalmouse(const uint8_t *buf, size_t len, uint8_t expected_cmd, octans_proto_reading_t *out);
 void octans_proto_build_jabra(uint8_t seq, uint8_t cls, uint8_t op, uint8_t out64[64]);
