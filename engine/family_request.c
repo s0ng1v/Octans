@@ -10899,10 +10899,17 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             }
         } else if (e->variant == VAR_INDEP_SHINETEK_AA55CC33 &&
                    dev.input_len == 65 && dev.output_len == 65 && dev.can_read) {
-            /* ML7 1.0.4.7. Only the battery request confirmed by the contributor. */
-            octans_proto_build_shinetek_ml7(0xBCu, req);
-            ok = hid_query_tx_ctx(&dev, 3, req, 65, 2, 100, -65, wrap_plain_parse,
-                                  (void *)octans_proto_parse_shinetek_ml7, out);
+            static const uint8_t ml7_cmds[] = { 0xBCu, 0x04u, 0x10u, 0x28u, 0x34u,
+                                                0x40u, 0x5Cu, 0x70u, 0x7Cu, 0x88u };
+            for (int ci = 0; ci < (int)(sizeof(ml7_cmds)/sizeof(ml7_cmds[0])) && !ok; ++ci) {
+                octans_proto_build_shinetek_ml7(ml7_cmds[ci], req);
+                if (hid_write_intr_or_out(&dev, req, 65u) != 0) break;
+                for (int t = 0; t < 6 && !ok; ++t) {
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 600u);
+                    if (n <= 0) continue;
+                    if (octans_proto_parse_shinetek_ml7(resp, (size_t)n, out)) { ok = 1; break; }
+                }
+            }
         } else if (e->variant == VAR_INDEP_INCOTT_09 && dev.feature_len >= 9u) {
             size_t flen = (dev.feature_len <= sizeof(req)) ? dev.feature_len : 64u;
             memset(req, 0, flen);
@@ -12231,9 +12238,11 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
     if (e->variant == VAR_INDEP_SHINETEK_AA55CC33 &&
         (!octans_proto_matches_iface(e,info) || !octans_ml7_route(info,ifaces,iface_count))) return 0;
-    /* Skip the unrelated 6 x 600 ms keyboard exchange on a mouse-only group. */
+    /* Skip the unrelated 6 x 600 ms keyboard exchange when the receiver is the ML7 mouse
+     * (route returns 1 for a pure mouse, 2 for the ML7 whose receiver also exposes the
+     * macro keyboard interfaces; both mean "this is the ML7, not a Semico keyboard"). */
     if (e->variant == VAR_KB_SEMICO_AA55 && info->vid == 0x1A2C && info->pid == 0x8FFF &&
-        octans_ml7_route(info,ifaces,iface_count) == 1) return 0;
+        octans_ml7_route(info,ifaces,iface_count) != 0) return 0;
     /* User rules and discovery may bypass the normal table lookup. */
     if ((e->variant == VAR_INDEP_XIAOMI_X1 || e->variant == VAR_INDEP_DAREU_A3 || (info->vid == 0x260D && info->pid == 0x2038) ||
          e->variant == VAR_INDEP_LOGI_PRO_X2 || (info->vid == 0x046D && info->pid == 0x0AF7) ||
