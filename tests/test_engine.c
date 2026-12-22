@@ -3693,6 +3693,110 @@ static void test_rog_pelta_status(void) {
     ASSERT_EQ_INT(VAR_ROG_AVNERA_HS, first_matching_variant_info(&info));
 }
 
+/* ROG Cetra Open Wireless (0B05:1CAC) on the SpeedNova 2.4G USB-C dongle.
+ * Protocol from the official Gear Link device bundle (pid 7340, v1.00.46):
+ * FF00:0001, Report ID 0xCC, get 0x12, battery key 0x12 (L/R/case), charging key 0x11. */
+static void test_rog_cetra_open_wireless_status(void) {
+    octans_proto_reading_t r;
+    uint8_t frame[64];
+
+    octans_hid_info_t info = {
+        .vid = 0x0B05u, .pid = 0x1CACu, .usage_page = 0xFF00u, .usage = 1u,
+        .interface_num = 3, .input_len = 64u, .output_len = 64u
+    };
+    ASSERT_EQ_INT(VAR_INDEP_ROG_CETRA_OW, first_matching_variant_info(&info));
+    info.usage_page = 0xFF13u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_ROG_CETRA_OW);
+    info.usage_page = 0xFF00u;
+    info.input_len = 62u; info.output_len = 62u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_ROG_CETRA_OW);
+
+    /* Builder: Report ID 0xCC, command.get 0x12, key in [2], rest zero. */
+    octans_proto_build_rog_cetra(0x12u, frame);
+    ASSERT_EQ_INT(0xCC, frame[0]);
+    ASSERT_EQ_INT(0x12, frame[1]);
+    ASSERT_EQ_INT(0x12, frame[2]);
+    ASSERT_EQ_INT(0, frame[63]);
+    octans_proto_build_rog_cetra(0x11u, frame);
+    ASSERT_EQ_INT(0x11, frame[2]);
+
+    /* Live hardware reply 2026-12-22: left 0x4C=76, right 0x4B=75, case 0x63=99 -> min 75. */
+    const uint8_t live[10] = {0xCC, 0x12, 0x12, 0x00, 0x00, 0x4C, 0x4B, 0x63, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_cetra(live, sizeof(live), &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+    ASSERT_EQ_INT(76, r.battery_left);
+    ASSERT_EQ_INT(75, r.battery_right);
+    ASSERT_EQ_INT(99, r.battery_case);
+    ASSERT_EQ_INT(1, r.battery_parts);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(OCTANS_DEV_EARBUDS, r.kind);
+    ASSERT_EQ_INT(1, r.valid);
+
+    /* Notify push CC 22 12 uses the same offsets (live CC 22 12 00 00 4C 4A 63 -> min 74). */
+    const uint8_t note[8] = {0xCC, 0x22, 0x12, 0x00, 0x00, 0x4C, 0x4A, 0x63};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_cetra(note, sizeof(note), &r));
+    ASSERT_EQ_INT(74, r.battery_percent);
+
+    /* Single earbud alive: 0 / >100 is "not reported" for that side. */
+    const uint8_t left_only[8] = {0xCC, 0x12, 0x12, 0x00, 0x00, 0x50, 0x00, 0x63};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_cetra(left_only, sizeof(left_only), &r));
+    ASSERT_EQ_INT(80, r.battery_percent);
+    ASSERT_EQ_INT(80, r.battery_left);
+    ASSERT_EQ_INT(-1, r.battery_right);
+    ASSERT_EQ_INT(99, r.battery_case);
+    const uint8_t right_only[8] = {0xCC, 0x12, 0x12, 0x00, 0x00, 0xFF, 0x30, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_cetra(right_only, sizeof(right_only), &r));
+    ASSERT_EQ_INT(48, r.battery_percent);
+    ASSERT_EQ_INT(-1, r.battery_left);
+    ASSERT_EQ_INT(48, r.battery_right);
+    ASSERT_EQ_INT(-1, r.battery_case);
+
+    /* Asleep / in closed case: FF AA error header, FF AA in [5..6], or both sides unreported. */
+    const uint8_t asleep_hdr[8] = {0xCC, 0xFF, 0xAA, 0x12, 0x12, 0x00, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(2, octans_proto_parse_rog_cetra(asleep_hdr, sizeof(asleep_hdr), &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    const uint8_t asleep_mid[8] = {0xCC, 0x12, 0x12, 0x00, 0x00, 0xFF, 0xAA, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(2, octans_proto_parse_rog_cetra(asleep_mid, sizeof(asleep_mid), &r));
+    const uint8_t none_reported[8] = {0xCC, 0x12, 0x12, 0x00, 0x00, 0x00, 0x00, 0x63};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(2, octans_proto_parse_rog_cetra(none_reported, sizeof(none_reported), &r));
+    ASSERT_EQ_INT(1, r.asleep);
+
+    /* Unrelated frames are rejected (12 01 connection, wrong Report ID). */
+    const uint8_t conn[8] = {0xCC, 0x12, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_rog_cetra(conn, sizeof(conn), &r));
+    const uint8_t wrong_rid[8] = {0x12, 0x12, 0x12, 0x00, 0x00, 0x4C, 0x4B, 0x63};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_rog_cetra(wrong_rid, sizeof(wrong_rid), &r));
+
+    /* Charging status: mask bit0 left, bit1 right; case charging only when [6] == 1. */
+    uint8_t mask = 0xFF, cbox = 0xFF;
+    const uint8_t chg_idle[8] = {0xCC, 0x12, 0x11, 0x00, 0x00, 0x00, 0xFF, 0x00};
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_cetra_charge(chg_idle, sizeof(chg_idle), &mask, &cbox));
+    ASSERT_EQ_INT(0, mask);
+    ASSERT_EQ_INT(0, cbox);
+    const uint8_t chg_both[8] = {0xCC, 0x12, 0x11, 0x00, 0x00, 0x03, 0x01, 0x00};
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_cetra_charge(chg_both, sizeof(chg_both), &mask, &cbox));
+    ASSERT_EQ_INT(3, mask);
+    ASSERT_EQ_INT(1, cbox);
+    const uint8_t chg_note[8] = {0xCC, 0x22, 0x11, 0x00, 0x00, 0x02, 0x00, 0x00};
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_cetra_charge(chg_note, sizeof(chg_note), &mask, &cbox));
+    ASSERT_EQ_INT(2, mask);
+    ASSERT_EQ_INT(0, cbox);
+    const uint8_t chg_bad[8] = {0xCC, 0x12, 0x11, 0x00, 0x00, 0xFF, 0x00, 0x00};
+    ASSERT_EQ_INT(0, octans_proto_parse_rog_cetra_charge(chg_bad, sizeof(chg_bad), &mask, &cbox));
+    const uint8_t chg_wrongkey[8] = {0xCC, 0x12, 0x12, 0x00, 0x00, 0x01, 0x00, 0x00};
+    ASSERT_EQ_INT(0, octans_proto_parse_rog_cetra_charge(chg_wrongkey, sizeof(chg_wrongkey), &mask, &cbox));
+}
+
 static void test_v128_legion_m6x_and_vxe75v2(void) {
     octans_proto_reading_t r;
 
@@ -14945,6 +15049,7 @@ int main(void) {
     test_v123_mchose_qhw_glw_and_flydigi();
     test_v124_rog_kb_and_kind_infer();
     test_rog_pelta_status();
+    test_rog_cetra_open_wireless_status();
     test_v128_legion_m6x_and_vxe75v2();
     test_tier1_verified_brands();
     test_beitong_kp40a();

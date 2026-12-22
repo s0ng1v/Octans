@@ -273,7 +273,9 @@ typedef enum octans_proto_variant {
     VAR_INDEP_LOGI_PRO_X2,
     VAR_INDEP_DAREU_A3,
     VAR_INDEP_XIAOMI_X1,
-    VAR_INDEP_SHINETEK_AA55CC33
+    VAR_INDEP_SHINETEK_AA55CC33,
+    /* ROG Cetra Open Wireless earbuds (0B05:1CAC): same 0xCC 64B frames as Pelta, keys 0x12 / 0x11. */
+    VAR_INDEP_ROG_CETRA_OW
 } octans_proto_variant_t;
 
 enum {
@@ -830,6 +832,11 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("ASUS ROG", "ROG Pelta", 0x0B05, 0x1B84, 0xFF00, 0x0001, 3,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_ROG_PELTA,
      TX_OUTPUT_REPORT, 0xCC, 64, 0xCC, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    /* ROG Cetra Open Wireless earbuds on the SpeedNova USB-C dongle: same 0xCC 64B collection,
+     * battery key 0x12 (left/right/case) and charging key 0x11 (see Gear Link bundle pid 7340). */
+    OCTANS_PROTO("ASUS ROG", "ROG Cetra Open Wireless", 0x0B05, 0x1CAC, 0xFF00, 0x0001, 3,
+     OCTANS_DEV_EARBUDS, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_ROG_CETRA_OW,
+     TX_OUTPUT_REPORT, 0xCC, 64, 0xCC, CURVE_NONE, PROTO_F_DRAIN_FIRST),
     OCTANS_PROTO("ASUS ROG", "ROG OMNI Mouse", 0x0B05, 0x1ACE, 0xFF01, 0x0000, 2,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_ASUS, VAR_ROG_OMNI_RX,
      TX_OUTPUT_INTR, 0x03, 64, 0x03, CURVE_NONE, PROTO_F_DRAIN_FIRST),

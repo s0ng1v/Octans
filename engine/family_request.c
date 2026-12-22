@@ -4917,6 +4917,69 @@ int octans_proto_parse_rog_pelta(const uint8_t *buf, size_t len, uint8_t command
     return 1;
 }
 
+/* ROG Cetra Open Wireless (0B05:1CAC) on the SpeedNova 2.4G USB-C dongle.
+ * Vendor collection FF00:0001 (MI 03), Report ID 0xCC, 64-byte IN/OUT, no Feature.
+ * Protocol taken from the official Gear Link device bundle (pid 7340, version 1.00.46):
+ *   command.get = 0x12, notify = 0x22, set = 0x51, errorResponseHeader = FF AA
+ *   key 0x12 batteryLevel     : CC 12 12 00 00 [5] left% [6] right% [7] case%   (0 / >100 = not reported)
+ *   key 0x11 chargingStatus   : CC 12 11 00 00 [5] mask (1 = left, 2 = right, 3 = both) [6] case charging == 1
+ * Notify pushes use the same offsets with [1] = 0x22. Hardware check 2026-12-22:
+ * CC 12 12 -> CC 12 12 00 00 4C 4B 63 (left 76, right 75, case 99). */
+void octans_proto_build_rog_cetra(uint8_t sub, uint8_t out64[64]) {
+    if (!out64) return;
+    memset(out64, 0, 64u);
+    out64[0] = 0xCCu; /* Report ID */
+    out64[1] = 0x12u; /* command.get */
+    out64[2] = sub;   /* key: 0x12 battery, 0x11 charging */
+}
+
+/* Returns 1 = numeric battery reading, 2 = asleep / in closed case, 0 = not a battery frame. */
+int octans_proto_parse_rog_cetra(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 8u || buf[0] != 0xCCu) return 0;
+    /* FF AA error header: dongle rejects the command or the earbuds are asleep / in the closed case. */
+    if (buf[1] == 0xFFu && buf[2] == 0xAAu) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        return 2;
+    }
+    if (!((buf[1] == 0x12u || buf[1] == 0x22u) && buf[2] == 0x12u)) return 0;
+    if (buf[5] == 0xFFu && buf[6] == 0xAAu) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        return 2;
+    }
+    uint8_t l = buf[5], r = buf[6];
+    int l_ok = (l > 0u && l <= 100u);
+    int r_ok = (r > 0u && r <= 100u);
+    if (!l_ok && !r_ok) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        return 2;
+    }
+    int pct = (l_ok && r_ok) ? (l < r ? (int)l : (int)r) : (l_ok ? (int)l : (int)r);
+    uint8_t c = buf[7];
+    int c_ok = (c > 0u && c <= 100u);
+    out->kind = OCTANS_DEV_EARBUDS;
+    out->battery_left = l_ok ? (int8_t)l : -1;
+    out->battery_right = r_ok ? (int8_t)r : -1;
+    out->battery_case = c_ok ? (int8_t)c : -1;
+    out->battery_parts = 1;
+    out->battery_percent = (int8_t)pct;
+    out->power_state = OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
+/* key 0x11 reply: *out_mask bit0 = left charging, bit1 = right charging; *out_case = case charging (== 1). */
+int octans_proto_parse_rog_cetra_charge(const uint8_t *buf, size_t len, uint8_t *out_mask, uint8_t *out_case) {
+    if (!buf || len < 8u || buf[0] != 0xCCu) return 0;
+    if (!((buf[1] == 0x12u || buf[1] == 0x22u) && buf[2] == 0x11u)) return 0;
+    if (buf[5] > 3u) return 0; /* only bit0/bit1 exist; FF = not charging / unknown */
+    if (out_mask) *out_mask = buf[5];
+    if (out_case) *out_case = (buf[6] == 0x01u) ? 1u : 0u;
+    return 1;
+}
+
 int octans_proto_parse_crociris_x7(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 9u) return 0;
     const uint8_t *d = (buf[0] == 0x00u && len >= 10u && buf[1] == 0x55u && buf[2] == 0x12u) ? (buf + 1) : buf;
@@ -7121,6 +7184,10 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_ROG_PELTA &&
         (info->is_bluetooth || info->is_system_exclusive ||
          info->input_len != 64u || info->output_len != 64u)) return 0;
+    if (e->variant == VAR_INDEP_ROG_CETRA_OW &&
+        (info->is_bluetooth || info->is_system_exclusive ||
+         info->input_len != 64u || info->output_len != 64u ||
+         info->usage_page != 0xFF00u || info->usage != 0x0001u)) return 0;
     /* Third batch: each reader owns exactly one vendor collection. */
     if (e->variant == VAR_INDEP_MSI_GM41 &&
         (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 1 ||
@@ -8528,6 +8595,46 @@ static int query_rog_pelta(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
         (void)hid_query_tx_ctx(dev, 2, req, sizeof(req), 2, 120u, 64, parse_rog_pelta_reply, req + 2, out);
     }
     return 1;
+}
+
+static int query_rog_cetra(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t req[64], resp[128];
+    octans_proto_build_rog_cetra(0x12u, req);
+    if (hid_write_intr_or_out(dev, req, 64u) != 0) return 0;
+    int ok = 0;
+    for (int a = 0; a < 8 && !ok; ++a) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 300u);
+        if (n <= 0) break;
+        int pr = octans_proto_parse_rog_cetra(resp, (size_t)n, out);
+        if (pr == 2) return 1; /* asleep / in closed case (out already marked) */
+        if (pr != 1) continue; /* interleaved status frames (12 01 / 12 10) */
+        uint8_t bl = resp[5], br = resp[6];
+        int l_ok = (bl > 0u && bl <= 100u);
+        int r_ok = (br > 0u && br <= 100u);
+        /* Best-effort charging status (key 0x11); keep the battery level if it times out. */
+        octans_proto_build_rog_cetra(0x11u, req);
+        if (hid_write_intr_or_out(dev, req, 64u) == 0) {
+            for (int b = 0; b < 6; ++b) {
+                int m = octans_hid_read_input(dev, resp, sizeof(resp), 220u);
+                if (m <= 0) break;
+                uint8_t mask = 0;
+                if (!octans_proto_parse_rog_cetra_charge(resp, (size_t)m, &mask, NULL)) continue;
+                int chg = 0;
+                if (l_ok && r_ok) {
+                    /* Displayed level is the lower earbud; follow that earbud's charging bit. */
+                    chg = (bl <= br) ? ((mask & 0x01u) != 0u) : ((mask & 0x02u) != 0u);
+                } else if (l_ok) {
+                    chg = (mask & 0x01u) != 0u;
+                } else {
+                    chg = (mask & 0x02u) != 0u;
+                }
+                if (chg) out->power_state = (out->battery_percent >= 100) ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING;
+                break;
+            }
+        }
+        ok = 1;
+    }
+    return ok;
 }
 
 /* Dongle answers on the control pipe after two or three reads; a dropped query is resent. */
@@ -11625,6 +11732,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_INDEP_ROG_PELTA && dev.input_len == 64u &&
                    dev.output_len == 64u && dev.can_read) {
             ok = query_rog_pelta(&dev, out);
+        } else if (e->variant == VAR_INDEP_ROG_CETRA_OW && dev.input_len == 64u &&
+                   dev.output_len == 64u && dev.can_read) {
+            ok = query_rog_cetra(&dev, out);
         } else if (e->variant == VAR_INDEP_CROCIRIS_X7 && dev.output_len >= 64u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 65u;
             size_t off = (olen >= 65u) ? 1u : 0u;

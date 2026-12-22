@@ -380,6 +380,9 @@ int octans_proto_parse_eweadn_s875(const uint8_t *buf, size_t len, octans_proto_
 int octans_proto_parse_redsquare(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_crociris_x7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_rog_pelta(const uint8_t *buf, size_t len, uint8_t command, octans_proto_reading_t *out);
+void octans_proto_build_rog_cetra(uint8_t sub, uint8_t out64[64]);
+int octans_proto_parse_rog_cetra(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_rog_cetra_charge(const uint8_t *buf, size_t len, uint8_t *out_mask, uint8_t *out_case);
 int octans_proto_parse_cherry_mw5500(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_darkrim_shadow(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_ikf_battery(uint8_t out64[64]);
