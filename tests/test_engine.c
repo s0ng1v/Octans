@@ -12851,6 +12851,179 @@ static void test_monka_mk6075pro_24g(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_online_event(chg, sizeof(chg), &connected));
 }
 
+/* iLovbee B98 2.4G dongle (3554:FA09, manufacturer "SIN", product "2.4",
+ * version 0x3001, MI_01 FF02:0002 20B). All frames below are real zero-write
+ * passive captures from the B98 receiver on 2026-12-22:
+ *  - USB attach: 97% charging, then 2.1s later a fixed 13 0A ... 05 32 10
+ *    (50% charging) frame while FN+Enter shows 9-10 keys (~90-100%).
+ *    Vendor confirmed battery readings while plugged in are inaccurate, so
+ *    the fixed 50% charging frame is ignored.
+ *  - USB detach: 100% flags 0x01 x2, then 99% flags 0x00.
+ *  - power switch off/on: 13 0A 01 00 04 02 00 / 01 online events.
+ * Active 13 4A/13 CA probes get no reply, so the row is TX_LISTEN + PASSIVE_ONLY. */
+static void test_ilovbee_b98_24g(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x3554u;
+    info.pid = 0xFA09u;
+    info.version = 0x3001u;
+    info.interface_num = 1;
+    info.usage_page = 0xFF02u;
+    info.usage = 0x0002u;
+    info.input_len = 20u;
+    info.output_len = 20u;
+    wcsncpy(info.manufacturer, L"SIN", 63);
+    wcsncpy(info.product, L"2.4", 63);
+
+    ASSERT_TRUE(octans_proto_is_ilovbee_b98_receiver(&info));
+    ASSERT_TRUE(!octans_proto_is_cx_fa09_receiver(&info));
+
+    const proto_entry_t *b98 = NULL, *generic = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        const proto_entry_t *e = &g_protocols[i];
+        if (e->variant != VAR_KB_MCHOSE_BY || octans_dec16(e->vid, 1u) != 0x3554u ||
+            octans_dec16(e->pid, 2u) != 0xFA09u) continue;
+        if (e->tx == TX_LISTEN && (e->flags & PROTO_F_PASSIVE_ONLY)) b98 = e;
+        else if (!generic && octans_dec16(e->usage, 4u) == 0x0002u) generic = e;
+    }
+    ASSERT_TRUE(b98 != NULL);
+    ASSERT_TRUE(generic != NULL);
+    ASSERT_EQ_INT(0, strcmp(b98->name, "iLovbee B98"));
+    ASSERT_EQ_INT((int)OCTANS_DEV_KEYBOARD, (int)b98->kind);
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)b98->conn);
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, (int)b98->variant);
+    ASSERT_TRUE(octans_proto_entry_is_passive(b98));
+    ASSERT_TRUE((b98->flags & PROTO_F_FORCE_NAME) != 0);
+    ASSERT_TRUE(!octans_proto_entry_is_passive(generic));
+    ASSERT_TRUE(octans_proto_matches_iface(b98, &info));
+    ASSERT_TRUE(!octans_proto_matches_iface(generic, &info));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+
+    /* Shared-PID guard: the B98 row must not claim other FA09 receivers or
+     * B98 sibling collections, and the AULA row must not claim the B98. */
+    octans_hid_info_t other = info;
+    wcsncpy(other.manufacturer, L"CX", 63);
+    wcsncpy(other.product, L"2.4G Wireless Receiver", 63);
+    ASSERT_TRUE(!octans_proto_is_ilovbee_b98_receiver(&other));
+    ASSERT_TRUE(!octans_proto_matches_iface(b98, &other));
+    ASSERT_TRUE(octans_proto_matches_iface(generic, &other));
+
+    other = info;
+    other.version = 0x3000u;
+    ASSERT_TRUE(!octans_proto_is_ilovbee_b98_receiver(&other));
+    ASSERT_TRUE(!octans_proto_matches_iface(b98, &other));
+
+    octans_hid_info_t sib = info;
+    sib.usage_page = 0xFF04u;
+    sib.input_len = sib.output_len = 0u;
+    sib.feature_len = 8u;
+    ASSERT_TRUE(!octans_proto_matches_iface(b98, &sib));
+    octans_hid_info_t kbd = info;
+    kbd.interface_num = 0;
+    kbd.usage_page = 0x0001u;
+    kbd.usage = 0x0006u;
+    kbd.input_len = 9u;
+    kbd.output_len = 2u;
+    ASSERT_TRUE(!octans_proto_matches_iface(b98, &kbd));
+
+    octans_proto_reading_t r, cur;
+    uint8_t ev_chg97[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x61, 0x10,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x98};
+    uint8_t ev_chg50[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x32, 0x10,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x69};
+    uint8_t ev_full100[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x01,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x8C};
+    uint8_t ev_dis99[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x63, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x8A};
+    uint8_t ev_dis98[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x62, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x89};
+
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_chg97, sizeof(ev_chg97), NULL, &r));
+    ASSERT_EQ_INT(97, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    cur = r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_chg50, sizeof(ev_chg50), &cur, &r));
+    ASSERT_EQ_INT(97, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_chg50, sizeof(ev_chg50), NULL, &r));
+    ASSERT_EQ_INT(50, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* Bogus 50% also arrives with non-charging flags right after plug/unplug
+     * (watch showed "50% Discharging" before jumping to 100%). Any sudden 50%
+     * jump away from the last known level is ignored. */
+    uint8_t ev_dis50[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x32, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x59};
+    cur = r;
+    cur.battery_percent = 100;
+    cur.power_state = OCTANS_PWR_DISCHARGING;
+    cur.valid = 1;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis50, sizeof(ev_dis50), &cur, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    cur.battery_percent = 51;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis50, sizeof(ev_dis50), &cur, &r));
+    ASSERT_EQ_INT(50, r.battery_percent);
+
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_full100, sizeof(ev_full100), NULL, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis99, sizeof(ev_dis99), NULL, &r));
+    ASSERT_EQ_INT(99, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis98, sizeof(ev_dis98), NULL, &r));
+    ASSERT_EQ_INT(98, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t bad[20];
+    memcpy(bad, ev_dis99, sizeof(bad));
+    bad[19] ^= 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(bad, sizeof(bad), NULL, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(ev_dis99, 19u, NULL, &r));
+    uint8_t query_reply[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x61, 0x10,
+                               0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00};
+    query_reply[19] = octans_crc_sum_range(query_reply, 0u, 18u);
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(query_reply, sizeof(query_reply), NULL, &r));
+
+    int connected = -1;
+    uint8_t ev_sleep[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x02, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x24};
+    uint8_t ev_wake[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x02, 0x01,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x25};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_online_event(ev_sleep, sizeof(ev_sleep), &connected));
+    ASSERT_EQ_INT(0, connected);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_online_event(ev_wake, sizeof(ev_wake), &connected));
+    ASSERT_EQ_INT(1, connected);
+
+    /* Power off/on only pushes online 0/1, no fresh percentage: keep the last
+     * known level, mark Sleeping while off, restore it on reconnect. */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis98, sizeof(ev_dis98), NULL, &r));
+    ASSERT_EQ_INT(1, octans_proto_apply_ilovbee_b98_online(&r, 0));
+    ASSERT_EQ_INT(98, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(0, octans_proto_apply_ilovbee_b98_online(&r, 0));
+    ASSERT_EQ_INT(1, octans_proto_apply_ilovbee_b98_online(&r, 1));
+    ASSERT_EQ_INT(98, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(0, octans_proto_apply_ilovbee_b98_online(&r, 1));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_apply_ilovbee_b98_online(&r, 0));
+    ASSERT_EQ_INT(0, octans_proto_apply_ilovbee_b98_online(NULL, 0));
+}
+
 /* Issue #143: EWEADN Smart875 shares 0C45:FEFE (2.4G) / 0C45:8006 (wired) with GANSS/AULA/LANGTU/
  * Valkyrie. Product-guarded variant: AA 10 18 query, 55 10 18 reply, body[17]=pct, body[18]=charging. */
 /* ---- Leadjoy (动感指尖) 天剑Pro / Xeno Pro, 2.4G (4131:830A MI_03) ----
@@ -15019,6 +15192,7 @@ int main(void) {
     test_hi75_wired_no_flicker_and_k98_nibble();
     test_misiom_m720_and_atk_a9pro();
     test_monka_mk6075pro_24g();
+    test_ilovbee_b98_24g();
     test_eweadn_smart875();
     test_poll_interval_config();
     test_independent_polling();

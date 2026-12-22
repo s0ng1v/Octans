@@ -484,6 +484,15 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Zebronics", "Zebronics Wireless Mouse", 0x3554, 0xFC0A, 0xFF02, 0x0002, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_ZEBRONICS_F6,
      TX_FEATURE, 0x06, 8, 0x06, CURVE_NONE, PROTO_F_NONE),
+    /* iLovbee B98 2.4G dongle: 3554:FA09 is shared, so only the SIN "2.4" v3001
+     * MI_01 FF02:0002 collection matches (see octans_proto_is_ilovbee_b98_receiver).
+     * Real captures: the dongle pushes 13 0A 01 00 04 05 <lvl> <flags> battery
+     * events and 13 0A ... 02 <online> sleep/wake events on power switch, USB
+     * plug/unplug and wake. Active 13 4A/13 CA queries get no reply -> zero-write
+     * persistent listener, like the passive K98 path (#166). */
+    OCTANS_PROTO("iLovbee", "iLovbee B98", 0x3554, 0xFA09, 0xFF02, 0x0002, 1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
+     TX_LISTEN, 0x13, 20, 0x13, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
     /* 3554:FA09 (Bytech/AULA F99/LEOBOG/RK/KZZI/Monka MK6075PRO 2.4G): try official 13 4A first, fallback 13 CA */
     OCTANS_PROTO("Bytech/AULA/LEOBOG", "AULA/LEOBOG 2.4G Keyboard", 0x3554, 0xFA09, 0xFF02, 0x0002, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,

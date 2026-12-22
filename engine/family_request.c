@@ -2508,6 +2508,27 @@ int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, in
     return 1;
 }
 
+/* iLovbee B98 2.4G dongle (SIN "2.4" v3001). Battery events use the same
+ * 13 0A 01 00 04 05 <lvl> <flags> layout, but USB attach pushes a bogus
+ * 13 0A ... 05 32 10 (50%, charging) ~2.1 s after the real level, and the
+ * bogus 50% value can also arrive with non-charging flags around plug/unplug
+ * transitions (97-100% on hardware, FN+Enter shows 9-10 keys). The vendor
+ * confirmed battery readings while plugged in are inaccurate, so ignore a
+ * sudden 50% jump that contradicts the last known level. */
+int octans_proto_parse_ilovbee_b98_event(const uint8_t *buf, size_t len,
+                                         const octans_proto_reading_t *current,
+                                         octans_proto_reading_t *out) {
+    if (!buf || !out || len != 20u || buf[0] != 0x13u ||
+        buf[19] != octans_crc_sum_range(buf, 0u, 18u) ||
+        !octans_proto_parse_mchose_by_event(buf, len, out)) return 0;
+    if (out->battery_percent == 50 && current && current->valid &&
+        current->battery_percent != 50 &&
+        (current->battery_percent > 55 || current->battery_percent < 45)) {
+        *out = *current;
+    }
+    return 1;
+}
+
 void octans_proto_build_leobog_20b(uint8_t out20[20]) {
     if (!out20) return;
     memset(out20, 0, 20u);
@@ -6930,6 +6951,19 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    /* 3554:FA09 is shared. Only the passive iLovbee B98 row may claim the
+     * SIN "2.4" v3001 dongle, and that row must not match any other FA09
+     * receiver. Keep all other rows (including the active AULA 3554:FA09
+     * row) and wildcard probes off the B98 dongle. */
+    int ilovbee_b98_row = e->variant == VAR_KB_MCHOSE_BY && e->tx == TX_LISTEN &&
+                          (e->flags & PROTO_F_PASSIVE_ONLY) &&
+                          vid == 0x3554u && pid == 0xFA09u;
+    if (octans_proto_is_ilovbee_b98_receiver(info) || ilovbee_b98_row) {
+        return ilovbee_b98_row && octans_proto_is_ilovbee_b98_receiver(info) &&
+               !info->is_system_exclusive && !info->open_error && info->interface_num == 1 &&
+               info->usage_page == 0xFF02u && info->usage == 2u &&
+               info->input_len == 20u && info->output_len == 20u && !info->feature_len;
+    }
     if (e->variant == VAR_INDEP_SHINETEK_AA55CC33) return ml7_collection(info);
     if (info->vid == 0x260D && info->pid == 0x2038)
         return e->variant == VAR_INDEP_DAREU_A3 && info->interface_num == 3 &&
@@ -7581,10 +7615,36 @@ int octans_proto_is_k98_pro(const octans_hid_info_t *info) {
     return match;
 }
 
+/* B98 power switch off/on pushes only 13 0A ... 02 00/01 online events, no
+ * fresh battery percentage (real capture). Report Sleeping with the last known
+ * level while off and restore it when the keyboard reconnects. */
+int octans_proto_apply_ilovbee_b98_online(octans_proto_reading_t *latest, int connected) {
+    if (!latest || !latest->valid) return 0;
+    if (!connected) {
+        if (latest->power_state == OCTANS_PWR_SLEEPING) return 0;
+        latest->power_state = OCTANS_PWR_SLEEPING;
+        return 1;
+    }
+    if (latest->power_state == OCTANS_PWR_SLEEPING) {
+        latest->power_state = OCTANS_PWR_DISCHARGING;
+        return 1;
+    }
+    return 0;
+}
+
 int octans_proto_is_cx_fa09_receiver(const octans_hid_info_t *info) {
     return info && !info->is_bluetooth && info->vid == 0x3554u && info->pid == 0xFA09u &&
            _wcsicmp(info->manufacturer, L"CX") == 0 &&
            _wcsicmp(info->product, L"2.4G Wireless Receiver") == 0;
+}
+
+/* 3554:FA09 is shared. iLovbee B98's dongle exposes manufacturer "SIN",
+ * product "2.4", version 0x3001 and ignores active 13 4A/13 CA queries. */
+int octans_proto_is_ilovbee_b98_receiver(const octans_hid_info_t *info) {
+    return info && !info->is_bluetooth && info->vid == 0x3554u && info->pid == 0xFA09u &&
+           info->version == 0x3001u &&
+           _wcsicmp(info->manufacturer, L"SIN") == 0 &&
+           _wcsicmp(info->product, L"2.4") == 0;
 }
 
 int octans_proto_cx_fa09_uses_interrupt_write(const octans_hid_info_t *info) {
@@ -9249,7 +9309,8 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
                               int *initialized,
                               int manual) {
     if (!e || !info || !dev || !latest || !initialized) return 0;
-    const int passive = octans_proto_is_cx_fa09_receiver(info);
+    const int b98 = octans_proto_is_ilovbee_b98_receiver(info);
+    const int passive = octans_proto_is_cx_fa09_receiver(info) || b98;
     int was_closed = !dev->can_read;
     if (was_closed || dev->can_write != !passive) {
         if (!was_closed) octans_hid_close(dev);
@@ -9302,6 +9363,10 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
 
         int connected = 0;
         if (octans_proto_parse_mchose_by_online_event(resp, (size_t)n, &connected)) {
+            if (b98) {
+                if (octans_proto_apply_ilovbee_b98_online(latest, connected)) updated = 1;
+                continue;
+            }
             if (passive) {
                 if (!connected) latest->valid = 0;
                 continue;
@@ -9324,9 +9389,10 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
             continue;
         }
 
-        if (passive ? octans_proto_k98_report(resp, (size_t)n, &fresh) :
+        if (b98 ? octans_proto_parse_ilovbee_b98_event(resp, (size_t)n, latest, &fresh) :
+            (passive ? octans_proto_k98_report(resp, (size_t)n, &fresh) :
             (octans_proto_parse_mchose_by_event(resp, (size_t)n, &fresh) ||
-             octans_proto_parse_mchose_by(resp, (size_t)n, 0, &fresh))) {
+             octans_proto_parse_mchose_by(resp, (size_t)n, 0, &fresh)))) {
             apply_fresh_reading_battery(latest, &fresh);
             updated = 1;
             woke_needs_query = 0;

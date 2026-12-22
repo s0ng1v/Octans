@@ -1475,8 +1475,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             int is_wob = g_protocols[p].variant == VAR_KB_WOB_RAINY75V2 &&
                          info->pid == 0x3071u && info->interface_num == 2 &&
                          info->input_len == 257u && info->output_len == 257u;
-            int is_by_fa09 = (eng->keyboard_policy[i] == FA09_MONKA || eng->keyboard_policy[i] == FA09_K98) &&
-                             g_protocols[p].variant == VAR_KB_MCHOSE_BY;
+            int is_by_fa09 = (((eng->keyboard_policy[i] == FA09_MONKA || eng->keyboard_policy[i] == FA09_K98) &&
+                               g_protocols[p].variant == VAR_KB_MCHOSE_BY) ||
+                              (octans_proto_is_ilovbee_b98_receiver(info) &&
+                               g_protocols[p].variant == VAR_KB_MCHOSE_BY &&
+                               g_protocols[p].tx == TX_LISTEN));
             if (eng->keyboard_policy[i] == FA09_K98 && !is_by_fa09) continue;
             int is_barracuda = (g_protocols[p].variant == VAR_RAZER_BARRACUDA_X_RACE);
             int ok = 0;
