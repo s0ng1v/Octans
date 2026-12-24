@@ -2219,6 +2219,15 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("JD Jingzao", "JZ M5", 0x362D, 0xD107, 0xFFC1, 0x0001, 1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_KC2,
      TX_OUTPUT_INTR, 0xB5, 64, 0xB6, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    /* JamesDonkey RSR5S: same launcher wire format on MI_04 / 0xFFC1 of the Ultra-Link 8K receiver
+     * (362D:D028) and of the USB cable (362D:D204). The cable is not a receiver: it is asked for
+     * its own identity [B5 02] instead of the slot table [B5 03], then the same [B3 06] base info. */
+    OCTANS_PROTO("JamesDonkey", "JamesDonkey RSR5S", 0x362D, 0xD028, 0xFFC1, 0x0001, 4,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_KC2,
+     TX_OUTPUT_INTR, 0xB5, 64, 0xB6, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    OCTANS_PROTO("JamesDonkey", "JamesDonkey RSR5S", 0x362D, 0xD204, 0xFFC1, 0x0001, 4,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_VGN_KC2,
+     TX_OUTPUT_INTR, 0xB5, 64, 0xB6, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_WIRED | PROTO_F_FORCE_NAME),
     OCTANS_PROTO("VGN", "VGN Falcon 3 Extreme+", 0x391D, 0x1A29, 0xFFA0, 0x0002, 0,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_LDMS,
      TX_OUTPUT_INTR, 0xA0, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),

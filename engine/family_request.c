@@ -5411,6 +5411,13 @@ int octans_proto_parse_vgn_kc2_battery(const uint8_t *buf, size_t len, octans_pr
     return 1;
 }
 
+/* [B5 02] on a USB cable: the mouse returns its own little-endian VID:PID. Leaves out untouched. */
+int octans_proto_parse_vgn_kc2_cable(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    return buf && out && len == 64u && buf[0] == 0xB6u && buf[1] == 2u &&
+           (uint16_t)(buf[4] | (buf[5] << 8)) == out->vid &&
+           (uint16_t)(buf[6] | (buf[7] << 8)) == out->pid;
+}
+
 static const uint8_t *vgn_ldms_payload(const uint8_t *buf, size_t len, const octans_proto_reading_t *out) {
     if (!buf || len < 3u) return NULL;
     if (out->vid == 0x391Du && out->pid == 0x1A29u) {
@@ -12198,13 +12205,17 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             req[0] = 0x20u; req[1] = 0x11u; req[3] = 0x28u; req[4] = 0x01u; req[6] = 0x01u; req[8] = 0x08u;
             ok = hid_query_out_parse(&dev, req, olen, 6, 200u, -17, octans_proto_parse_vgn_king, out);
         } else if (e->variant == VAR_INDEP_VGN_KC2 && dev.output_len == 64u && dev.input_len == 64u && dev.can_read) {
-            req[0] = 0xB5u; req[1] = 3u;
+            /* A receiver lists its slots [B5 03]. A USB cable identifies the mouse itself [B5 02]. */
+            const int cable = (e->flags & PROTO_F_WIRED) != 0u;
+            req[0] = 0xB5u; req[1] = cable ? 2u : 3u;
             ok = hid_query_tx_ctx(&dev, 3, req, 64, 3, 150u, -64, wrap_plain_parse,
-                                  (void *)octans_proto_parse_vgn_kc2_link, out);
-            if (ok && out->link_online) {
+                                  cable ? (void *)octans_proto_parse_vgn_kc2_cable
+                                        : (void *)octans_proto_parse_vgn_kc2_link, out);
+            if (ok && (cable || out->link_online)) {
+                /* Base info crosses the radio. An idle RSR5S link answered after 1..352 ms. */
                 req[0] = 0xB3u; req[1] = 6u;
                 ok = octans_hid_wait(NULL, 50u) == WAIT_TIMEOUT &&
-                     hid_query_tx_ctx(&dev, 3, req, 64, 3, 150u, -64, wrap_plain_parse,
+                     hid_query_tx_ctx(&dev, 3, req, 64, 3, 400u, -64, wrap_plain_parse,
                                       (void *)octans_proto_parse_vgn_kc2_battery, out);
             }
         } else if (e->variant == VAR_INDEP_VGN_LDMS && dev.output_len >= 4u && dev.can_read) {

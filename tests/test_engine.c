@@ -14282,6 +14282,139 @@ static void test_isolated_receivers(void) {
     ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
 }
 
+/* JamesDonkey RSR5S. Collections and replies come from a real unit (receiver fw 0.1.6,
+ * mouse fw 1.0.4). Payload bytes that are not consumed here are zeroed. */
+static void test_jamesdonkey_rsr5s(void) {
+    octans_hid_info_t h = {.vid=0x362D, .pid=0xD028, .interface_num=4,
+        .usage_page=0xFFC1, .usage=1, .input_len=64, .output_len=64,
+        .product=L"Ultra-Link 8K", .group_key="rsr5s-radio"};
+    const proto_entry_t *radio_row = first_matching_entry_two_pass(&h);
+    ASSERT_TRUE(radio_row != NULL);
+    if (!radio_row) return;
+    ASSERT_EQ_INT(0xD028, octans_dec16(radio_row->pid, 2u));
+    ASSERT_EQ_INT(VAR_INDEP_VGN_KC2, radio_row->variant);
+    ASSERT_EQ_INT(TX_OUTPUT_INTR, radio_row->tx);
+    ASSERT_TRUE(!(radio_row->flags & PROTO_F_WIRED));
+    octans_hid_info_t usb = h;
+    usb.pid = 0xD204;
+    wcscpy(usb.product, L"JamesDonkey RSR5S");
+    strcpy(usb.group_key, "rsr5s-cable");
+    const proto_entry_t *cable_row = first_matching_entry_two_pass(&usb);
+    ASSERT_TRUE(cable_row != NULL);
+    if (!cable_row) return;
+    ASSERT_EQ_INT(0xD204, octans_dec16(cable_row->pid, 2u));
+    ASSERT_EQ_INT(VAR_INDEP_VGN_KC2, cable_row->variant);
+    ASSERT_TRUE(cable_row->flags & PROTO_F_WIRED);
+    ASSERT_TRUE(!octans_proto_matches_iface(radio_row, &usb));
+    ASSERT_TRUE(!octans_proto_matches_iface(cable_row, &h));
+
+    /* Only the 64/64 vendor collection on MI_04 carries the launcher reports. */
+    octans_hid_info_t bad;
+#define RSR5S_REJECT(field, val) do { \
+    bad = h; bad.field = (val); ASSERT_TRUE(!octans_proto_matches_iface(radio_row, &bad)); \
+    bad = usb; bad.field = (val); ASSERT_TRUE(!octans_proto_matches_iface(cable_row, &bad)); } while (0)
+    RSR5S_REJECT(interface_num, 3);
+    RSR5S_REJECT(usage_page, 0xFF60);
+    RSR5S_REJECT(usage, 2);
+    RSR5S_REJECT(feature_len, 64);
+    RSR5S_REJECT(input_len, 33);
+    RSR5S_REJECT(output_len, 33);
+    RSR5S_REJECT(is_bluetooth, 1);
+    RSR5S_REJECT(is_system_exclusive, 1);
+#undef RSR5S_REJECT
+    /* The receiver's six other collections never reach the launcher protocol.
+     * FF60:0061 keeps its generic VIA row, exactly as before. */
+    static const struct { int mi; uint16_t up, u, in, out; int excl; } siblings[] = {
+        {3, 0x008C, 0x0001, 33, 33, 0}, {2, 0xFF60, 0x0061, 33, 33, 0},
+        {1, 0x0001, 0x0006, 21, 0, 1},  {1, 0x000C, 0x0001, 3, 0, 0},
+        {1, 0x0001, 0x0006, 8, 2, 1},   {0, 0x0001, 0x0002, 8, 0, 1},
+    };
+    for (size_t i = 0; i < sizeof(siblings) / sizeof(siblings[0]); ++i) {
+        bad = h;
+        bad.interface_num = siblings[i].mi;
+        bad.usage_page = siblings[i].up;
+        bad.usage = siblings[i].u;
+        bad.input_len = siblings[i].in;
+        bad.output_len = siblings[i].out;
+        bad.is_system_exclusive = siblings[i].excl;
+        ASSERT_TRUE(!octans_proto_matches_iface(radio_row, &bad));
+        ASSERT_EQ_INT(siblings[i].up == 0xFF60 ? (int)VAR_KB_VIA_RAW : -1,
+                      first_matching_variant_two_pass(&bad));
+    }
+
+    octans_proto_reading_t radio, cable, idle;
+    octans_proto_init_reading_from_entry(radio_row, &h, &radio);
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE, radio.kind);
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, radio.conn);
+    ASSERT_EQ_INT(0, wcscmp(radio.brand, L"JamesDonkey"));
+    ASSERT_EQ_INT(0, wcscmp(radio.name, L"JamesDonkey RSR5S"));
+    octans_proto_init_reading_from_entry(cable_row, &usb, &cable);
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE, cable.kind);
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, cable.conn);
+    ASSERT_EQ_INT(0, wcscmp(cable.name, radio.name));
+
+    /* 2.4G: [B5 03] reports one online slot, then [B3 06] returns 0x37 = 55%. */
+    uint8_t link[64] = {0xB6, 3, 1, 0x01, 0x41, 0x01, 0xD2, 1};
+    uint8_t base[64] = {0xB4, 6, [17] = 5, [20] = 0x37, [50] = 4, [51] = 5};
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_link(link, 64, &radio));
+    ASSERT_TRUE(radio.link_online && !radio.asleep && !radio.valid);
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_battery(base, 64, &radio));
+    ASSERT_EQ_INT(55, radio.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, radio.power_state);
+
+    /* USB cable: [B5 02] returns version 4 and 362D:D204, then [B3 06] returns 0xA5. */
+    uint8_t ident[64] = {0xB6, 2, 4, 0, 0x2D, 0x36, 0x04, 0xD2};
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_cable(ident, 64, &cable));
+    ASSERT_TRUE(!cable.valid && !cable.link_online && cable.battery_percent == -1);
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_cable(ident, 63, &cable));
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_cable(link, 64, &cable));
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_cable(base, 64, &cable));
+    for (int i = 4; i < 8; ++i) {
+        ident[i] ^= 1;
+        ASSERT_TRUE(!octans_proto_parse_vgn_kc2_cable(ident, 64, &cable));
+        ident[i] ^= 1;
+    }
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_link(ident, 64, &cable));
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_battery(ident, 64, &cable));
+    base[20] = 0xA5;
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_battery(base, 64, &cable));
+    ASSERT_EQ_INT(37, cable.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, cable.power_state);
+
+    /* Plugging the cable takes the receiver slot offline (state 0) while the USB
+     * PID answers. One card through the hand-off and back, in both bus orders. */
+    octans_proto_init_reading_from_entry(radio_row, &h, &idle);
+    link[7] = 0;
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_link(link, 64, &idle));
+    ASSERT_TRUE(idle.asleep && !idle.link_online && !idle.valid);
+    for (int order = 0; order < 2; ++order) {
+        octans_merge_state_t m = {0};
+        octans_device_view_t v[2];
+        octans_proto_reading_t pair[2];
+        octans_merge_apply(&m, &radio, 1, 1000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, v[0].conn);
+        ASSERT_EQ_INT(55, v[0].battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, v[0].power_state);
+        pair[order] = idle;
+        pair[1 - order] = cable;
+        octans_merge_apply(&m, pair, 2, 16000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(37, v[0].battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, v[0].power_state);
+        octans_merge_apply(&m, &radio, 1, 31000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, v[0].conn);
+        ASSERT_EQ_INT(55, v[0].battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, v[0].power_state);
+    }
+
+    /* Bluetooth: the BLE name is just "RSR5S", so no keyword used to mark it as a mouse. */
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE, octans_bt_infer_kind(L"RSR5S", 0u, 0, 0));
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE, octans_bt_infer_kind(L"JamesDonkey RSR5S", 0u, 0, 0));
+    ASSERT_EQ_INT(OCTANS_DEV_KEYBOARD, octans_bt_infer_kind(L"JamesDonkey RS2", 0u, 0, 0));
+}
+
 static void test_oyrein_pong_zero(void) {
     octans_hid_info_t info = {0};
     info.vid = 0x373Eu;
@@ -15398,6 +15531,7 @@ static void test_autostart_xml(void) {
 int main(void) {
     test_autostart_xml();
     test_isolated_receivers();
+    test_jamesdonkey_rsr5s();
     test_power_pause_and_receiver_policy();
     test_vgn_v4();
     test_capture_targets();
