@@ -13995,6 +13995,107 @@ static void test_receiver_interfaces_212_217_222_223(void) {
     ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&h));
 }
 
+/* Razer BlackWidow V3 Mini HyperSpeed, 2.4G receiver 1532:0271 rev 0100.
+ * Collections and frames below were captured from the real receiver. */
+static void test_razer_blackwidow_v3_mini_hyperspeed(void) {
+    octans_hid_info_t h = {.vid = 0x1532, .pid = 0x0271, .version = 0x0100, .interface_num = 3,
+        .usage_page = 0x000C, .usage = 1, .feature_len = 91,
+        .manufacturer = L"Razer", .product = L"Razer BlackWidow V3 Mini", .group_key = "bw3mini"};
+    const proto_entry_t *entry = first_matching_entry_two_pass(&h);
+    ASSERT_TRUE(entry != NULL);
+    if (!entry) return;
+    ASSERT_EQ_INT(0x0271, octans_dec16(entry->pid, 2u));
+    ASSERT_EQ_INT(FAM_RAZER90, entry->family);
+    ASSERT_EQ_INT(VAR_RAZER90_KB_WIRELESS, entry->variant);
+    ASSERT_EQ_INT(TX_FEATURE, entry->tx);
+    /* Not a DualLink pair: no peer discovery round trip on this receiver. */
+    ASSERT_TRUE(!octans_razer_dual_receiver(&h));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x1532u, 0x0271u));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&h));
+
+    octans_proto_reading_t r;
+    octans_proto_init_reading_from_entry(entry, &h, &r);
+    ASSERT_EQ_INT(OCTANS_DEV_KEYBOARD, r.kind);
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, r.conn);
+    ASSERT_TRUE(!wcscmp(r.brand, L"Razer"));
+    ASSERT_TRUE(!wcscmp(r.name, L"Razer BlackWidow V3 Mini HyperSpeed"));
+    ASSERT_TRUE(!r.valid && r.battery_percent == -1);
+
+    /* Only the Feature-only 91-byte mailbox may be queried. */
+    octans_hid_info_t bad;
+#define BW3MINI_REJECT(field, val) do { bad = h; bad.field = (val); \
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad)); } while (0)
+    BW3MINI_REJECT(feature_len, 90);
+    BW3MINI_REJECT(feature_len, 64);
+    BW3MINI_REJECT(input_len, 3);
+    BW3MINI_REJECT(output_len, 2);
+    BW3MINI_REJECT(interface_num, 4);
+    BW3MINI_REJECT(usage_page, 0x0059);
+    BW3MINI_REJECT(usage, 2);
+    BW3MINI_REJECT(is_bluetooth, 1);
+    BW3MINI_REJECT(is_system_exclusive, 1);
+#undef BW3MINI_REJECT
+    /* The receiver also enumerates mouse (MI_01/MI_02 0001:0002) and keyboard
+     * (0001:0006) collections plus two 0059:0001 Feature siblings. Neither the
+     * wildcard mouse row nor the MI_02 wildcard keyboard row may claim them. */
+    bad = h; bad.interface_num = 2; bad.usage_page = 1; bad.usage = 2;
+    bad.feature_len = 0; bad.input_len = 9; bad.is_system_exclusive = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    bad.interface_num = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    bad.interface_num = 2; bad.usage = 6;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    bad = h; bad.interface_num = 4; bad.usage_page = 0x0059; bad.feature_len = 64;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    bad.interface_num = 5;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    /* The generic rows are untouched for other Razer receivers. */
+    bad = h; bad.pid = 0x025Au; bad.interface_num = 2; bad.usage_page = 1; bad.usage = 6;
+    bad.is_system_exclusive = 1;
+    ASSERT_EQ_INT(VAR_RAZER90_KB_WIRELESS, first_matching_variant_two_pass(&bad));
+    ASSERT_EQ_INT(0, octans_proto_skip_generic(0x1532u, 0x025Au));
+
+    /* Requests carry the keyboard steering bit (0x80 | sequence 0..30). */
+    uint8_t pkt[91];
+    octans_proto_build_razer90(0x80, 0x84, pkt);
+    ASSERT_EQ_INT(0x00, pkt[0]);
+    ASSERT_EQ_INT(0x80, pkt[2]);
+    ASSERT_EQ_INT(0x02, pkt[6]);
+    ASSERT_EQ_INT(0x07, pkt[7]);
+    ASSERT_EQ_INT(0x84, pkt[8]);
+    ASSERT_EQ_INT(0x81, pkt[89]);
+    octans_proto_build_razer90(0x81, 0x80, pkt);
+    ASSERT_EQ_INT(0x81, pkt[2]);
+    ASSERT_EQ_INT(0x80, pkt[8]);
+    ASSERT_EQ_INT(0x85, pkt[89]);
+
+    /* 2026-12-19 standalone query while Synapse reported 60%, not charging.
+     * Only the measured header, value and checksum bytes are kept. */
+    const uint8_t live_charge[91] = {0x00,0x02,0x80,0x00,0x00,0x00,0x02,0x07,0x84,0x00,0x00,[89]=0x81};
+    const uint8_t live_level[91]  = {0x00,0x02,0x81,0x00,0x00,0x00,0x02,0x07,0x80,0x00,0x99,[89]=0x1C};
+    uint8_t st = 0, val = 0xFF;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(live_charge, 91, 0x84u, 0x80u, &st, &val));
+    ASSERT_EQ_INT(0x02, st);
+    ASSERT_EQ_INT(0x00, val);
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(live_level, 91, 0x80u, 0x81u, &st, &val));
+    ASSERT_TRUE(octans_proto_razer_status_is_level(st));
+    ASSERT_EQ_INT(0x99, val);
+    ASSERT_EQ_INT(60, octans_clamp_percent(octans_round_div((uint32_t)val * 100u, 255u)));
+    /* A reply to another transaction or command is never this query's level. */
+    ASSERT_EQ_INT(0, octans_proto_parse_razer90_tx(live_level, 91, 0x80u, 0x80u, &st, &val));
+    ASSERT_EQ_INT(0, octans_proto_parse_razer90_tx(live_level, 91, 0x84u, 0x81u, &st, &val));
+    ASSERT_EQ_INT(0, octans_proto_parse_razer90_tx(live_charge, 91, 0x80u, 0x80u, &st, &val));
+    /* Busy (01) and no-response (04) replies echo the header without a level. */
+    uint8_t busy[91];
+    memcpy(busy, live_level, sizeof(busy));
+    busy[1] = 0x01;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(busy, 91, 0x80u, 0x81u, &st, &val));
+    ASSERT_TRUE(!octans_proto_razer_status_is_level(st));
+    busy[1] = 0x04;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(busy, 91, 0x80u, 0x81u, &st, &val));
+    ASSERT_TRUE(!octans_proto_razer_status_is_level(st));
+}
+
 static void test_darmoshark_ff30(void) {
     octans_proto_reading_t r;
     octans_hid_info_t m3s = {.vid=0x248A, .pid=0xFF30, .version=0xD309, .manufacturer=L"Darmoshark",
@@ -15526,6 +15627,7 @@ int main(void) {
     test_aula_l5_receiver();
     test_xiberia_f016();
     test_receiver_interfaces_212_217_222_223();
+    test_razer_blackwidow_v3_mini_hyperspeed();
     test_darmoshark_ff30();
     test_rainy75_bus_merge();
     test_oyrein_pong_zero();

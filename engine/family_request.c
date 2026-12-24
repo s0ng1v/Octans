@@ -6666,7 +6666,8 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     /* MCHOSE V9 Turbo+ charging dock (3837:6008) uses Report 0 / 0xAA dock frames.
      * It must never be probed with the headset 55 65 battery protocol. */
     if (vid == 0x3837u && pid == 0x6008u) return 1;
-    if (vid == 0x1532u) return pid == 0x0587u || pid == 0x0588u || pid == 0x0565u || pid == 0x00E6u;
+    if (vid == 0x1532u) return pid == 0x0587u || pid == 0x0588u || pid == 0x0565u || pid == 0x00E6u ||
+                               pid == 0x0271u;
     if (vid == 0x391Du) return pid == 0x1A16u || pid == 0x1019u || pid == 0x1A29u;
     if (vid == 0x17EFu) return pid == 0x61B8u || pid == 0x61E0u;
     if (vid == 0x25A7u) return pid == 0xFA70u;
@@ -7215,7 +7216,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (vid == 0x10F5u && pid == 0x224Cu &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 62u ||
          info->output_len != 62u || info->feature_len)) return 0;
-    if (vid == 0x1532u && pid == 0x00E6u &&
+    if (vid == 0x1532u && (pid == 0x00E6u || pid == 0x0271u) &&
         (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 91u ||
          info->input_len || info->output_len)) return 0;
     if (e->variant == VAR_RAZER_KITTY_V3 &&
@@ -8189,10 +8190,15 @@ int octans_razer_dual_receiver(const octans_hid_info_t *info) {
     return (info->pid == 0x0290u || info->pid == 0x0296u) && info->interface_num == 2;
 }
 
+/* DualLink keyboards (Synapse 4 rzDevice25DualLinkKeyboard) carry the 0x80 steering bit. */
+static int razer_sequenced_keyboard(uint16_t pid) {
+    return pid == 0x0290u || pid == 0x0296u || pid == 0x0271u;
+}
+
 static uint8_t razer_tx(uint16_t pid) {
     static uint8_t sequence;
     if (sequence == 31u) sequence = 0;
-    return (uint8_t)((pid == 0x0290u || pid == 0x0296u ? 0x80u : 0u) | sequence++);
+    return (uint8_t)((razer_sequenced_keyboard(pid) ? 0x80u : 0u) | sequence++);
 }
 
 /* Get Multiple Device Wireless Connection Status V2. Require both
@@ -8220,11 +8226,12 @@ static int run_razer90_live(int variant, int wired, const octans_hid_info_t *inf
     uint8_t tx_list[3];
     int tx_cnt = 1;
     int dual = octans_razer_dual_receiver(info);
-    /* Winona T1 uses the same 0..30 sequence without a DualLink peer. */
-    const int sequenced = dual || info->pid == 0x00E6u;
+    /* Winona T1 and the BlackWidow V3 Mini HyperSpeed receiver (0x0271) use the
+     * same 0..30 sequence without a DualLink peer. */
+    const int sequenced = dual || info->pid == 0x00E6u || info->pid == 0x0271u;
     if (sequenced) {
         tx_list[0] = 0;
-        out->kind = out->pid == 0x0290u || out->pid == 0x0296u ? OCTANS_DEV_KEYBOARD : OCTANS_DEV_MOUSE;
+        out->kind = razer_sequenced_keyboard(out->pid) ? OCTANS_DEV_KEYBOARD : OCTANS_DEV_MOUSE;
     } else if (variant == VAR_RAZER90_KB_WIRELESS) {
         tx_list[0] = 0x9Fu;
     } else if (variant == VAR_RAZER90_KB_WIRED) {

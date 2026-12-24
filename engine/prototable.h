@@ -416,6 +416,11 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Razer", "Razer Kraken Kitty V3 Pro", 0x1532, 0x0587, 0xFF14, 0x0001, 5,
      OCTANS_DEV_HEADSET, OCTANS_CONN_WIRED, FAM_RAZER90, VAR_RAZER_KITTY_V3,
      TX_OUTPUT_INTR, 0x02, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME | PROTO_F_WIRED),
+    /* Synapse 4 product 600 (DualLink keyboard), HyperSpeed receiver 0x0271. The 90-byte
+     * commands live on the Feature-only consumer collection of MI_03, not on MI_02 0001:0006. */
+    OCTANS_PROTO("Razer", "Razer BlackWidow V3 Mini HyperSpeed", 0x1532, 0x0271, 0x000C, 0x0001, 3,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER90_KB_WIRELESS,
+     TX_FEATURE, 0x00, 91, 0x02, CURVE_NONE, PROTO_F_RETRY2 | PROTO_F_FORCE_NAME),
     /* DeathAdder V3 Pro: 0x00B6 is the cabled mouse, 0x00B7 its 2.4G receiver. Exact rows
      * keep the receiver (which also enumerates keyboard/consumer collections) away from the
      * generic wildcard probe below. */
