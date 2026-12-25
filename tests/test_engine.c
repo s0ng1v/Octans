@@ -13201,6 +13201,224 @@ static void test_ilovbee_b98_24g(void) {
     ASSERT_EQ_INT(0, octans_proto_apply_ilovbee_b98_online(NULL, 0));
 }
 
+/* MCHOSE G98 V2 / UT98 2.4G receiver (41E4:2004, SINOWEALTH
+ * "MCHOSE 2.4G Wireless", rev 0x0114). Frames below are the captured
+ * diagnostic frames (desensitized) plus synthetic offline/UT98 variants
+ * built from the official M HUB protocol. The receiver used to be
+ * wildcard-matched as headset/HID4D/mouse with no_valid_reading. */
+static void test_mchose_g98v2_24g(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x41E4u;
+    info.pid = 0x2004u;
+    info.version = 0x0114u;
+    info.interface_num = 1;
+    info.usage_page = 0xFF02u;
+    info.usage = 0x0002u;
+    info.input_len = 20u;
+    info.output_len = 20u;
+    wcsncpy(info.manufacturer, L"SINOWEALTH", 63);
+    wcsncpy(info.product, L"MCHOSE 2.4G Wireless", 63);
+
+    ASSERT_TRUE(octans_proto_is_mchose_g98v2_receiver(&info));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+
+    const proto_entry_t *g98 = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        const proto_entry_t *e = &g_protocols[i];
+        if (e->variant == VAR_KB_MCHOSE_BY && e->tx == TX_LISTEN &&
+            octans_dec16(e->vid, 1u) == 0x41E4u && octans_dec16(e->pid, 2u) == 0x2004u)
+            g98 = e;
+    }
+    ASSERT_TRUE(g98 != NULL);
+    ASSERT_EQ_INT((int)OCTANS_DEV_KEYBOARD, (int)g98->kind);
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)g98->conn);
+    ASSERT_TRUE(octans_proto_entry_is_passive(g98));
+    ASSERT_TRUE(octans_proto_matches_iface(g98, &info));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+
+    /* Sibling collections (FF00 Feature headset bait, FF01 HID4D/mouse
+     * bait, FF02:0001, exclusive keyboard/mouse, MI_00) match no row. */
+    static const struct { int mi; uint16_t up, u, in, out, feat; int excl; } sibs[] = {
+        {1, 0xFF00, 0x0001, 0, 0, 6, 0},
+        {1, 0xFF00, 0x0001, 0, 0, 1032, 0},
+        {1, 0xFF01, 0x0001, 0, 0, 8, 0},
+        {1, 0xFF02, 0x0001, 4, 0, 0, 0},
+        {1, 0x0001, 0x0006, 16, 0, 0, 1},
+        {1, 0x0001, 0x0002, 8, 0, 0, 1},
+        {1, 0x000C, 0x0001, 3, 0, 0, 0},
+        {0, 0x0001, 0x0006, 9, 2, 0, 1},
+    };
+    octans_hid_info_t group[1 + sizeof(sibs) / sizeof(sibs[0])];
+    group[0] = info;
+    for (size_t i = 0; i < sizeof(sibs) / sizeof(sibs[0]); ++i) {
+        octans_hid_info_t *s = &group[i + 1];
+        *s = info;
+        s->interface_num = sibs[i].mi;
+        s->usage_page = sibs[i].up;
+        s->usage = sibs[i].u;
+        s->input_len = sibs[i].in;
+        s->output_len = sibs[i].out;
+        s->feature_len = sibs[i].feat;
+        s->is_system_exclusive = sibs[i].excl;
+        ASSERT_TRUE(!octans_proto_matches_iface(g98, s));
+        ASSERT_EQ_INT(-1, first_matching_variant_info(s));
+    }
+    uint8_t policy[sizeof(group) / sizeof(group[0])];
+    octans_proto_classify_fa09(group, sizeof(group) / sizeof(group[0]), policy);
+    ASSERT_EQ_INT(FA09_G98V2, policy[0]);
+    ASSERT_TRUE(octans_fa09_passive(policy[0]));
+    for (size_t i = 1; i < sizeof(group) / sizeof(group[0]); ++i)
+        ASSERT_EQ_INT(FA09_SKIP, policy[i]);
+
+    /* Same VID, other PID / other strings / Bluetooth: no claim. */
+    octans_hid_info_t other = info;
+    other.pid = 0x2001u;
+    ASSERT_TRUE(!octans_proto_is_mchose_g98v2_receiver(&other));
+    ASSERT_TRUE(!octans_proto_matches_iface(g98, &other));
+    other = info;
+    wcsncpy(other.manufacturer, L"Other", 63);
+    ASSERT_TRUE(!octans_proto_is_mchose_g98v2_receiver(&other));
+    ASSERT_TRUE(!octans_proto_matches_iface(g98, &other));
+    other = info;
+    other.is_bluetooth = 1;
+    ASSERT_TRUE(!octans_proto_is_mchose_g98v2_receiver(&other));
+    ASSERT_TRUE(!octans_proto_matches_iface(g98, &other));
+    other = info;
+    wcsncpy(other.product, L"MCHOSE UT98 2.4G", 63);
+    ASSERT_TRUE(octans_proto_is_mchose_g98v2_receiver(&other));
+    ASSERT_TRUE(octans_proto_matches_iface(g98, &other));
+
+    /* Official read-only queries: model 13 05...19, battery 13 4A...5E. */
+    uint8_t req[20];
+    octans_proto_build_mchose_by_model(req);
+    ASSERT_EQ_INT(0x13, req[0]);
+    ASSERT_EQ_INT(0x05, req[1]);
+    ASSERT_EQ_INT(0x01, req[2]);
+    ASSERT_EQ_INT(0x19, req[19]);
+    octans_proto_build_mchose_by_wireless(req);
+    ASSERT_EQ_INT(0x13, req[0]);
+    ASSERT_EQ_INT(0x4A, req[1]);
+    ASSERT_EQ_INT(0x5E, req[19]);
+
+    uint8_t model[6];
+    uint8_t model_g98[20] = {0x13, 0x05, 0x01, 0x00, 0x06, 0x0A, 0, 0, 0, 0, 0x18,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0x41};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_model(model_g98, 20, model));
+    ASSERT_TRUE(octans_proto_mchose_by_model_name(model) != NULL);
+    ASSERT_EQ_INT(0, wcscmp(octans_proto_mchose_by_model_name(model), L"MCHOSE G98 V2"));
+    uint8_t model_ut98[20] = {0x13, 0x05, 0x01, 0x00, 0x06, 0x0A, 0, 0, 0, 0, 0x2B,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0x54};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_model(model_ut98, 20, model));
+    ASSERT_EQ_INT(0, wcscmp(octans_proto_mchose_by_model_name(model), L"MCHOSE UT98"));
+    uint8_t model_other[20] = {0x13, 0x05, 0x01, 0x00, 0x06, 0x0A, 0, 0, 0, 0, 0x03,
+                               0, 0, 0, 0, 0, 0, 0, 0, 0x2C};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_model(model_other, 20, model));
+    ASSERT_TRUE(octans_proto_mchose_by_model_name(model) == NULL);
+    model_g98[19] ^= 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_model(model_g98, 20, model));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_model(model_ut98, 19, model));
+
+    octans_proto_reading_t r, cur;
+    uint8_t q_dis94[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x5E, 0x00,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBE};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(q_dis94, 20, 0, &r));
+    ASSERT_EQ_INT(94, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    uint8_t q_chg94[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x5E, 0x10,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCE};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(q_chg94, 20, 0, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    uint8_t q_full[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x11,
+                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xD5};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(q_full, 20, 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Passive events from the capture: 94% dis/chg, bogus 50%, 100%. */
+    uint8_t ev_dis94[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x5E, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x85};
+    uint8_t ev_chg94[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x5E, 0x10,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x95};
+    uint8_t ev_bogus50[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x32, 0x10,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x69};
+    uint8_t ev_chg100[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x10,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9B};
+    uint8_t ev_full100[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x01,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x8C};
+    uint8_t ev_dis95[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x5F, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x86};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis94, 20, NULL, &r));
+    ASSERT_EQ_INT(94, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    cur = r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_chg94, 20, &cur, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    cur = r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_bogus50, 20, &cur, &r));
+    ASSERT_EQ_INT(94, r.battery_percent); /* bogus plug-in 50% suppressed */
+    ASSERT_TRUE(r.cached_reading);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_chg100, 20, &cur, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_full100, 20, NULL, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis95, 20, NULL, &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* Online wake captured; offline is the synthetic counterpart. */
+    int connected = -1;
+    uint8_t ev_wake[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x02, 0x01,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x25};
+    uint8_t ev_sleep[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x02, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x24};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_online_event(ev_wake, 20, &connected));
+    ASSERT_EQ_INT(1, connected);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_online_event(ev_sleep, 20, &connected));
+    ASSERT_EQ_INT(0, connected);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis95, 20, NULL, &r));
+    ASSERT_EQ_INT(1, octans_proto_apply_ilovbee_b98_online(&r, 0));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(1, octans_proto_apply_ilovbee_b98_online(&r, 1));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* Rejections: config dump, model frame as battery, 0% / >100%,
+     * bad checksum, truncated, all-zero. Unknown is never a real 0%. */
+    uint8_t cfg[20] = {0x13, 0x41, 0x25, 0x00, 0x04, 0x05, 0x5E, 0x00, 0};
+    cfg[19] = octans_crc_sum_range(cfg, 0u, 18u);
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(cfg, 20, NULL, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(cfg, 20, 0, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_model(cfg, 20, model));
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(model_ut98, 20, NULL, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(model_ut98, 20, 0, &r));
+    uint8_t ev_zero[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x00, 0x00,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x27};
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(ev_zero, 20, NULL, &r));
+    uint8_t ev_over[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x65, 0x00,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x8C};
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(ev_over, 20, NULL, &r));
+    uint8_t bad[20];
+    memcpy(bad, ev_dis94, sizeof(bad));
+    bad[19] ^= 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(bad, 20, NULL, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(ev_dis94, 19, NULL, &r));
+    uint8_t zeros[20] = {0};
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(zeros, 20, NULL, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(zeros, 20, 0, &r));
+}
+
 /* Issue #143: EWEADN Smart875 shares 0C45:FEFE (2.4G) / 0C45:8006 (wired) with GANSS/AULA/LANGTU/
  * Valkyrie. Product-guarded variant: AA 10 18 query, 55 10 18 reply, body[17]=pct, body[18]=charging. */
 /* ---- Leadjoy (动感指尖) 天剑Pro / Xeno Pro, 2.4G (4131:830A MI_03) ----
@@ -16179,6 +16397,7 @@ int main(void) {
     test_misiom_m720_and_atk_a9pro();
     test_monka_mk6075pro_24g();
     test_ilovbee_b98_24g();
+    test_mchose_g98v2_24g();
     test_eweadn_smart875();
     test_poll_interval_config();
     test_independent_polling();

@@ -209,9 +209,15 @@ void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_event(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, int *out_connected);
-enum { FA09_DEFAULT, FA09_SKIP, FA09_MONKA, FA09_K98, FA09_GT98, FA09_B98 };
+/* Official M HUB read-only model query (13 05) for shared 41E4:2004
+ * receivers: G98 V2 model code 0A0000000018, UT98 0A000000002B. */
+void octans_proto_build_mchose_by_model(uint8_t out20[20]);
+int octans_proto_parse_mchose_by_model(const uint8_t *buf, size_t len, uint8_t model_out[6]);
+const wchar_t *octans_proto_mchose_by_model_name(const uint8_t model[6]);
+enum { FA09_DEFAULT, FA09_SKIP, FA09_MONKA, FA09_K98, FA09_GT98, FA09_B98, FA09_G98V2 };
 static inline int octans_fa09_passive(uint8_t policy) {
-    return policy == FA09_K98 || policy == FA09_GT98 || policy == FA09_B98;
+    return policy == FA09_K98 || policy == FA09_GT98 || policy == FA09_B98 ||
+           policy == FA09_G98V2;
 }
 int octans_proto_parse_ilovbee_b98_event(const uint8_t *buf, size_t len,
                                          const octans_proto_reading_t *current,
@@ -630,6 +636,7 @@ void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, u
 int octans_proto_is_k98_pro(const octans_hid_info_t *info);
 int octans_proto_is_cx_fa09_receiver(const octans_hid_info_t *info);
 int octans_proto_is_ilovbee_b98_receiver(const octans_hid_info_t *info);
+int octans_proto_is_mchose_g98v2_receiver(const octans_hid_info_t *info);
 int octans_proto_cx_fa09_uses_interrupt_write(const octans_hid_info_t *info);
 
 /**

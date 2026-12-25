@@ -2321,6 +2321,16 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("MCHOSE", "MCHOSE BY Keyboard", 0x41E4, 0x2201, 0xFF00, 0x0000, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
      TX_OUTPUT_INTR, 0x13, 20, 0x4A, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* MCHOSE G98 V2 / UT98 2.4G receiver (41E4:2004, SINOWEALTH
+     * "MCHOSE 2.4G Wireless"): the MI_01 FF02:0002 collection pushes the
+     * same 13 0A BY battery/online events as the B98 (incl. the bogus
+     * plug-in 50% frame). The receiver PID is shared, so the row is bound
+     * exclusively to that collection (see octans_proto_is_mchose_g98v2_receiver)
+     * and the exact model name comes from the official read-only 13 05
+     * model query on the first poll; steady state is zero-write listening. */
+    OCTANS_PROTO("MCHOSE", "MCHOSE 2.4G Wireless", 0x41E4, 0x2004, 0xFF02, 0x0002, 1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
+     TX_LISTEN, 0x13, 20, 0x13, CURVE_NONE, PROTO_F_PASSIVE_ONLY),
     OCTANS_PROTO("MCHOSE", "MCHOSE BY Keyboard", 0x3554, 0xFA09, 0xFF04, 0x0000, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
      TX_OUTPUT_INTR, 0x13, 20, 0x4A, CURVE_NONE, PROTO_F_DRAIN_FIRST),

@@ -2538,6 +2538,37 @@ int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, in
     return 1;
 }
 
+/* Official M HUB getPassWord (read-only): 13 05 01 00...00 19 on the
+ * FF02:0002 collection. The reply carries the six-byte model code at
+ * [5..10]; the 41E4:2004 receiver is shared by G98 V2 and UT98, which
+ * only this code distinguishes. */
+void octans_proto_build_mchose_by_model(uint8_t out20[20]) {
+    if (!out20) return;
+    memset(out20, 0, 20u);
+    out20[0] = 0x13u; /* Report ID 19 */
+    out20[1] = 0x05u; /* getPassWord / model command */
+    out20[2] = 0x01u;
+    out20[19] = octans_crc_sum_range(out20, 0u, 18u); /* 0x19 checksum */
+}
+
+int octans_proto_parse_mchose_by_model(const uint8_t *buf, size_t len, uint8_t model_out[6]) {
+    if (!buf || !model_out || len != 20u) return 0;
+    if (buf[0] != 0x13u || (buf[1] & 0x7Fu) != 0x05u || (buf[2] & 0x7Fu) != 1u ||
+        buf[3] != 0u || (buf[4] & 0x0Fu) != 6u ||
+        buf[19] != octans_crc_sum_range(buf, 0u, 18u)) return 0;
+    memcpy(model_out, buf + 5, 6u);
+    return 1;
+}
+
+const wchar_t *octans_proto_mchose_by_model_name(const uint8_t model[6]) {
+    static const uint8_t g98_v2[6] = {0x0A, 0x00, 0x00, 0x00, 0x00, 0x18};
+    static const uint8_t ut98[6] = {0x0A, 0x00, 0x00, 0x00, 0x00, 0x2B};
+    if (!model) return NULL;
+    if (!memcmp(model, g98_v2, sizeof(g98_v2))) return L"MCHOSE G98 V2";
+    if (!memcmp(model, ut98, sizeof(ut98))) return L"MCHOSE UT98";
+    return NULL;
+}
+
 /* iLovbee B98 2.4G dongle (SIN "2.4" v3001). Battery events use the same
  * 13 0A 01 00 04 05 <lvl> <flags> layout, but USB attach pushes a bogus
  * 13 0A ... 05 32 10 (50%, charging) ~2.1 s after the real level, and the
@@ -7143,8 +7174,11 @@ int octans_ths319pro(const octans_hid_info_t *info) {
            !_wcsicmp(info->manufacturer,L"THI Headphone") && !_wcsicmp(info->product,L"THS-319PRO");
 }
 
+static int mchose_g98v2_control(const octans_hid_info_t *info);
+
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
-    if (octans_ths319pro(info) || hp_gt98(info) || octans_proto_is_ilovbee_b98_receiver(info)) return 1;
+    if (octans_ths319pro(info) || hp_gt98(info) || octans_proto_is_ilovbee_b98_receiver(info) ||
+        octans_proto_is_mchose_g98v2_receiver(info)) return 1;
     if (neos75_id(info) || (info->vid == 0x0C45 && info->pid == 0xFEF9 &&
         !_wcsicmp(info->product,L"F75 Master Dongle"))) return 1;
     /* Aries Pro is owned by the audio group, never by broad 55 65 probes. */
@@ -7391,6 +7425,16 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
                !info->is_system_exclusive && !info->open_error && info->interface_num == 1 &&
                info->usage_page == 0xFF02u && info->usage == 2u &&
                info->input_len == 20u && info->output_len == 20u && !info->feature_len;
+    }
+    /* 41E4:2004 is shared (G98 V2 / UT98). Only the passive exact BY row
+     * may claim the SINOWEALTH receiver, and only on its MI_01 FF02:0002
+     * collection; keep the FF00 headset and FF01 HID4D/mouse wildcard
+     * rows (and every other row) off all of its collections. */
+    int mchose_g98v2_row = e->variant == VAR_KB_MCHOSE_BY && e->tx == TX_LISTEN &&
+                           (e->flags & PROTO_F_PASSIVE_ONLY) &&
+                           vid == 0x41E4u && pid == 0x2004u;
+    if (octans_proto_is_mchose_g98v2_receiver(info) || mchose_g98v2_row) {
+        return mchose_g98v2_row && mchose_g98v2_control(info);
     }
     if (e->variant == VAR_INDEP_SHINETEK_AA55CC33) return ml7_collection(info);
     if (info->vid == 0x260D && info->pid == 0x2038)
@@ -8003,6 +8047,10 @@ void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, u
                 !name->is_system_exclusive && !name->open_error ? FA09_B98 : FA09_SKIP;
             continue;
         }
+        if (octans_proto_is_mchose_g98v2_receiver(name)) {
+            policy[i] = mchose_g98v2_control(name) ? FA09_G98V2 : FA09_SKIP;
+            continue;
+        }
         if (!is_fa09_receiver_interface(name) || !hp_gt98(name)) continue;
         const wchar_t *instance;
         size_t len = usb_hid_instance_prefix(name->path, &instance);
@@ -8136,6 +8184,28 @@ int octans_proto_is_ilovbee_b98_receiver(const octans_hid_info_t *info) {
            info->version == 0x3001u &&
            _wcsicmp(info->manufacturer, L"SIN") == 0 &&
            _wcsicmp(info->product, L"2.4") == 0;
+}
+
+/* MCHOSE G98 V2 / UT98 2.4G receiver: 41E4:2004, manufacturer
+ * "SINOWEALTH", product "MCHOSE 2.4G Wireless" (rev 0x0114 captured;
+ * the official driver keys identity off the 13 05 model code, not the
+ * revision, so the revision is not locked). The same receiver also
+ * enumerates FF00/FF01 Feature collections that wildcard headset/mouse
+ * rows used to claim; only the MI_01 FF02:0002 20-byte collection may
+ * be probed, and only by the exact passive BY row. */
+int octans_proto_is_mchose_g98v2_receiver(const octans_hid_info_t *info) {
+    return info && !info->is_bluetooth && info->vid == 0x41E4u && info->pid == 0x2004u &&
+           _wcsicmp(info->manufacturer, L"SINOWEALTH") == 0 &&
+           (_wcsicmp(info->product, L"MCHOSE 2.4G Wireless") == 0 ||
+            wstr_contains_ascii_nocase(info->product, "ut98") ||
+            wstr_contains_ascii_nocase(info->product, "g98 v2"));
+}
+
+static int mchose_g98v2_control(const octans_hid_info_t *info) {
+    return octans_proto_is_mchose_g98v2_receiver(info) &&
+           !info->is_system_exclusive && !info->open_error &&
+           info->interface_num == 1 && info->usage_page == 0xFF02u && info->usage == 2u &&
+           info->input_len == 20u && info->output_len == 20u && !info->feature_len;
 }
 
 int octans_proto_cx_fa09_uses_interrupt_write(const octans_hid_info_t *info) {
@@ -9960,6 +10030,81 @@ static int by_fa09_active_query(octans_hid_dev_t *dev, octans_proto_reading_t *o
     return 0;
 }
 
+/* G98 V2 / UT98 first-poll exchange: the official read-only 13 05 model
+ * query (exact naming on the shared receiver) followed by the official
+ * 13 4A battery query (silent-start first display). Passive 13 0A
+ * events arriving meanwhile are harvested, never drained away; config
+ * dump frames (13 41 ...) and other traffic are ignored. Steady state
+ * after this exchange is zero-write listening. Returns 1 when a fresh
+ * battery sample was applied. */
+static int g98v2_apply_frame(const uint8_t *resp, int n,
+                             octans_proto_reading_t *latest, int *model_done) {
+    if (n != 20 || resp[0] != 0x13u) return 0;
+    uint8_t model[6];
+    if (octans_proto_parse_mchose_by_model(resp, (size_t)n, model)) {
+        const wchar_t *name = octans_proto_mchose_by_model_name(model);
+        if (name) wcscpy(latest->name, name);
+        if (model_done) *model_done = 1;
+        return 0;
+    }
+    int connected = 0;
+    if (octans_proto_parse_mchose_by_online_event(resp, (size_t)n, &connected))
+        return octans_proto_apply_ilovbee_b98_online(latest, connected);
+    octans_proto_reading_t fresh;
+    octans_reading_init(&fresh);
+    if (resp[4] == 4 &&
+        octans_proto_parse_ilovbee_b98_event(resp, (size_t)n, latest, &fresh)) {
+        if (fresh.cached_reading) return 0; /* bogus plug-in 50% frame */
+        apply_fresh_reading_battery(latest, &fresh);
+        return 1;
+    }
+    if (octans_proto_parse_mchose_by(resp, (size_t)n, 0, &fresh)) {
+        if (fresh.battery_percent == 100 && (resp[6] & 1u))
+            fresh.power_state = OCTANS_PWR_FULL;
+        if (fresh.battery_percent == 50 && latest->valid &&
+            latest->battery_percent != 50 &&
+            (latest->battery_percent > 55 || latest->battery_percent < 45))
+            return 0; /* same bogus 50% window as the passive event */
+        apply_fresh_reading_battery(latest, &fresh);
+        return 1;
+    }
+    return 0;
+}
+
+static int g98v2_query_round(octans_hid_dev_t *dev, const uint8_t req[20],
+                             octans_proto_reading_t *latest, int *model_done,
+                             int want_battery) {
+    if (octans_hid_paused() || hid_write_intr_or_out(dev, req, 20u) != 0) return 0;
+    int updated = 0;
+    ULONGLONG deadline = GetTickCount64() + 500u;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline || octans_hid_paused()) break;
+        uint8_t resp[20];
+        int n = octans_hid_read_input(dev, resp, sizeof(resp),
+                                      (uint32_t)(deadline - now));
+        if (n < 0) break;
+        if (n == 0) break;
+        updated |= g98v2_apply_frame(resp, n, latest, model_done);
+        if (want_battery ? updated : (model_done && *model_done)) break;
+    }
+    return updated;
+}
+
+static int g98v2_initial_query(octans_hid_dev_t *dev,
+                               octans_proto_reading_t *latest, int want_model) {
+    int model_done = !want_model;
+    int updated = 0;
+    uint8_t req[20];
+    if (want_model) {
+        octans_proto_build_mchose_by_model(req);
+        updated |= g98v2_query_round(dev, req, latest, &model_done, 0);
+    }
+    octans_proto_build_mchose_by_wireless(req);
+    updated |= g98v2_query_round(dev, req, latest, &model_done, 1);
+    return updated;
+}
+
 /* WOBHub 2.0.14 uses BE 65 for receiver connectivity and BE BB for
  * battery events. An offline notification supersedes earlier queued levels. */
 int octans_proto_wob_event(const uint8_t *buf, size_t n, octans_proto_reading_t *out) {
@@ -10030,18 +10175,25 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
                               int manual, int passive) {
     if (!e || !info || !dev || !latest || !initialized) return 0;
     const int b98 = octans_proto_is_ilovbee_b98_receiver(info);
-    passive = passive || octans_proto_is_cx_fa09_receiver(info) || hp_gt98(info) || b98;
+    const int g98 = octans_proto_is_mchose_g98v2_receiver(info);
+    passive = passive || octans_proto_is_cx_fa09_receiver(info) || hp_gt98(info) || b98 || g98;
     int was_closed = !dev->can_read;
-    if (was_closed || dev->can_write != !passive) {
+    /* G98 V2 keeps a write handle for the one official read-only query
+     * exchange on the first poll (and on manual refresh); afterwards it
+     * only listens. Other passive receivers stay zero-access. */
+    int want_write = !passive || (g98 && (was_closed || !*initialized || manual));
+    if (was_closed || (want_write && !dev->can_write) ||
+        (passive && !g98 && dev->can_write)) {
         if (!was_closed) octans_hid_close(dev);
-        if (octans_hid_open(info->path, !passive, 1, dev) < 0 || !dev->can_read ||
+        if (octans_hid_open(info->path, want_write, 1, dev) < 0 || !dev->can_read ||
             dev->input_len != 20u || dev->output_len != 20u) {
             octans_hid_close(dev);
             return 0;
         }
         *initialized = 0;
     }
-    if (!*initialized) {
+    const int first_poll = !*initialized;
+    if (first_poll) {
         init_reading_from_entry(e, info, latest);
     }
     latest->drop_when_missing = 1;
@@ -10066,10 +10218,15 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
     }
 
     *initialized = 1;
+    int updated = 0;
+    if (g98 && dev->can_write && (first_poll || manual)) {
+        int model_known = !wcscmp(latest->name, L"MCHOSE G98 V2") ||
+                          !wcscmp(latest->name, L"MCHOSE UT98");
+        updated |= g98v2_initial_query(dev, latest, !model_known);
+    }
     /* Background tick: passive-listen 13 0A events with zero unsolicited writes so
      * keyboards can enter their hardware sleep timer undisturbed (matching OemDrv.exe). */
     uint8_t resp[64];
-    int updated = 0;
     int woke_needs_query = 0;
     for (int rd = 0; rd < 16; ++rd) {
         int n = octans_hid_read_input(dev, resp, sizeof(resp), 5u);
@@ -10082,9 +10239,9 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
         if (n == 0) break;
 
         int connected = 0;
-        if (b98 && (n != 20 || resp[4] != 4)) continue;
+        if ((b98 || g98) && (n != 20 || resp[4] != 4)) continue;
         if (octans_proto_parse_mchose_by_online_event(resp, (size_t)n, &connected)) {
-            if (b98) {
+            if (b98 || g98) {
                 if (octans_proto_apply_ilovbee_b98_online(latest, connected)) updated = 1;
                 continue;
             }
@@ -10110,7 +10267,7 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
             continue;
         }
 
-        if (b98 ? (octans_proto_parse_ilovbee_b98_event(resp, (size_t)n, latest, &fresh) && !fresh.cached_reading) :
+        if ((b98 || g98) ? (octans_proto_parse_ilovbee_b98_event(resp, (size_t)n, latest, &fresh) && !fresh.cached_reading) :
             (passive ? octans_proto_k98_report(resp, (size_t)n, &fresh) :
             (octans_proto_parse_mchose_by_event(resp, (size_t)n, &fresh) ||
              octans_proto_parse_mchose_by(resp, (size_t)n, 0, &fresh)))) {
@@ -13112,6 +13269,21 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     /* Prevent stale Auto_36F9_AA20 darmoshark_nordic rules from running if X7 times out. */
     if (e->variant == VAR_INDEP_DARMOSHARK_NORDIC && info->vid == 0x36F9u &&
         info->usage_page == 0xFF0Au && info->usage == 0x0001u) return 0;
+    /* G98 V2 / UT98 receiver: only the exact passive row may run, as a
+     * one-shot first-poll exchange (model + battery query, then listen).
+     * The engine's persistent session is the normal path. */
+    if (octans_proto_is_mchose_g98v2_receiver(info)) {
+        if (!octans_proto_matches_iface(e, info)) return 0;
+        octans_hid_dev_t dev;
+        memset(&dev, 0, sizeof(dev));
+        octans_proto_reading_t latest;
+        octans_reading_init(&latest);
+        int initialized = 0;
+        int ok = octans_proto_poll_by_fa09(e, info, &dev, &latest, &initialized, 1, 1);
+        octans_hid_close(&dev);
+        if (ok) *out = latest;
+        return ok;
+    }
     init_reading_from_entry(e, info, out);
 
     int rc = 0;

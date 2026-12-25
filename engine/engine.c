@@ -1544,10 +1544,12 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                                 break;
                             }
                         }
-                        /* B98 wakes with just an online event. Keep the sleeping
-                         * sample private to this handle, never export stale polls. */
+                        /* B98/G98 V2 wake with just an online event. Keep the
+                         * sleeping sample private to this handle, never
+                         * export stale polls. */
                         if (!ok && !(slot->latest.power_state == OCTANS_PWR_SLEEPING &&
-                                     octans_proto_is_ilovbee_b98_receiver(info)))
+                                     (octans_proto_is_ilovbee_b98_receiver(info) ||
+                                      octans_proto_is_mchose_g98v2_receiver(info))))
                             slot->latest.valid = 0;
                     }
                     if (ok) r = slot->latest;
