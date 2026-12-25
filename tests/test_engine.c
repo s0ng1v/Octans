@@ -6,6 +6,7 @@
 #include "octans_core.h"
 #include "octans_ui_api.h"
 #include "../core/bluetooth.h"
+#include "../core/rose.h"
 #include "../core/ble_adverts.h"
 #include "../core/xinput.h"
 #include "../engine/family_request.h"
@@ -16056,7 +16057,47 @@ static void test_round_20261225_driver_adaptations(void) {
     }
 }
 
+static void test_rose_budsfeel(void) {
+    static const wchar_t service[] =
+        L"BTHENUM\\{0CF12D31-FAC3-4553-BD80-D6832E7B3931}_VID&000105D6_PID&000A\\A&3&001122334455_C00000000";
+    char mac[16];
+    ASSERT_TRUE(octans_rose_service(service));
+    ASSERT_TRUE(octans_bt_extract_mac(service, mac) && !strcmp(mac,"001122334455"));
+    ASSERT_TRUE(!octans_rose_service(L"BTHENUM\\{0CF12D31-FAC3-4553-BD80-D6832E7B3931}_VID&000105D6_PID&000B\\A"));
+    ASSERT_TRUE(!octans_rose_service(L"BTHENUM\\{00001101-0000-1000-8000-00805F9B34FB}_VID&000105D6_PID&000A\\A"));
+    /* Real single-bud reply with acknowledgement, extra field and no case. */
+    uint8_t live[] = {0xdd,0,1,0xfe,0xdc,0xaa, 0xdd,0,4,12,100,0,255,2,7,0,0x59,0xaa};
+    octans_rose_levels_t v;
+    for (size_t n = 0; n < sizeof(live); ++n) ASSERT_TRUE(!octans_rose_decode(live, n, &v));
+    ASSERT_TRUE(octans_rose_decode(live, sizeof(live), &v));
+    ASSERT_TRUE(v.level == 100 && v.left == 100 && v.right == -1 && v.box == -1);
+    live[10] = 99;
+    ASSERT_TRUE(!octans_rose_decode(live, sizeof(live), &v));
+    live[16]--;
+    ASSERT_TRUE(octans_rose_decode(live, sizeof(live), &v) && v.level == 99);
+    /* Second capture when Windows HFP reported 90%. */
+    live[10] = 98;
+    live[16] = 0x57;
+    ASSERT_TRUE(octans_rose_decode(live, sizeof(live), &v) && v.level == 98 && v.right == -1);
+    live[17] = 0;
+    ASSERT_TRUE(!octans_rose_decode(live, sizeof(live), &v));
+    uint8_t frame[] = {0xdd,0,4,12,0,0,0,0,0xaa};
+    const int cases[][5] = {
+        {95,76,4,76,4}, {3,88,100,3,100}, {127,33,0,33,-1}, {0,0x85,255,5,-1},
+        {100,100,0xe4,100,100}, {0,0,100,-1,-1}, {0xff,127,0,-1,-1},
+        {101,60,22,-1,-1}, {70,112,80,-1,-1}, {22,44,120,-1,-1}
+    };
+    for (size_t i = 0; i < ARRAYSIZE(cases); ++i) {
+        for (int j = 0; j < 3; ++j) frame[4+j] = (uint8_t)cases[i][j];
+        frame[7] = (uint8_t)(0xdd + 4 + 12 + frame[4] + frame[5] + frame[6]);
+        int ok = octans_rose_decode(frame, sizeof(frame), &v);
+        ASSERT_TRUE(ok == (cases[i][3] >= 0));
+        if (ok) ASSERT_TRUE(v.level == cases[i][3] && v.box == cases[i][4]);
+    }
+}
+
 int main(void) {
+    test_rose_budsfeel();
     test_rapoo_nordic_routes();
     test_autostart_xml();
     test_isolated_receivers();

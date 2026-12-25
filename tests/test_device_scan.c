@@ -13,6 +13,7 @@
 #include "../engine/merge.h"
 #include "../engine/keyboard_activity.h"
 #include "../core/bluetooth.h"
+#include "../core/rose.h"
 #include "../core/xinput.h"
 #include "../core/hotplug.h"
 
@@ -32,6 +33,7 @@ static octans_hid_info_t devices[] = {
 static int mouse, first, second, cached, paused, partial, topology_changed, enumerations;
 static size_t present = ARRAYSIZE(devices);
 static int g435_level;
+static int rose_online, rose_success, rose_queries;
 static octans_engine_t *invalidate;
 static char keyboard_id[64];
 static char events[64];
@@ -507,7 +509,20 @@ size_t __wrap_octans_airpods_poll(octans_proto_reading_t *r, size_t n, uint64_t 
 size_t __wrap_octans_xinput_enumerate_except(octans_xinput_battery_t *r, size_t n, unsigned skip) {
     (void)r; (void)n; (void)skip; return 0;
 }
+int __wrap_octans_rose_query(uint64_t address, octans_rose_levels_t *out) {
+    ++rose_queries;
+    CHECK(address == 0x001122334455ULL && rose_online);
+    if (!rose_success) return 0;
+    *out = (octans_rose_levels_t){99,-1,-1,99};
+    return 1;
+}
 size_t __wrap_octans_bt_enumerate(octans_bt_battery_t *out, size_t n) {
+    if (rose_online && n) {
+        out[0] = (octans_bt_battery_t){.name=L"ROSE BudsFeel MK2", .mac="001122334455",
+            .battery_percent=90, .has_audio_service=1, .is_connected=1, .has_property=1,
+            .rose_address=0x001122334455ULL};
+        return 1;
+    }
     if (g435_level && n) {
         out[0] = (octans_bt_battery_t){.name=L"G435 Bluetooth Gaming Headset",
             .mac="001122334455", .battery_percent=(int8_t)g435_level, .has_audio_service=1,
@@ -960,6 +975,36 @@ static void test_a7_dock(void) {
     invalidate = NULL;
     CHECK(!strcmp(events, "BPTP"));
     CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].battery_percent == 39);
+    octans_engine_destroy(eng);
+}
+
+static void test_rose_budsfeel(void) {
+    octans_config_t cfg = {0};
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    octans_device_view_t v;
+    present = 0;
+    rose_online = rose_success = 1;
+    CHECK(!octans_engine_poll(eng,1) && octans_engine_get_devices(eng,&v,1)==1);
+    CHECK(!strcmp(v.id,"bt:001122334455") && v.kind==OCTANS_DEV_EARBUDS && v.battery_percent==99);
+    CHECK(v.battery_parts && v.battery_left==99 && v.battery_right==-1 && v.battery_case==-1);
+    uint64_t at = v.updated_ms;
+    CHECK(!octans_engine_poll_background(eng,1) && octans_engine_get_devices(eng,&v,1)==1);
+    CHECK(rose_queries==1 && v.cached_reading && v.updated_ms==at && v.battery_percent==99);
+    rose_success = 0;
+    CHECK(!octans_engine_poll(eng,1) && octans_engine_get_devices(eng,&v,1)==1);
+    CHECK(rose_queries==2 && v.cached_reading && v.updated_ms==at && v.battery_percent==99);
+    rose_online = 0;
+    CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+    rose_online = 1;
+    CHECK(!octans_engine_poll(eng,1) && octans_engine_get_devices(eng,&v,1)==1);
+    CHECK(rose_queries==3 && v.battery_percent==-1 && !v.battery_parts && !v.is_low_battery);
+    SetEvent(stop);
+    CHECK(octans_engine_poll(eng,1)==OCTANS_ERR_IO && rose_queries==3);
+    ResetEvent(stop);
+    rose_success = 1;
+    CHECK(!octans_engine_poll(eng,1) && octans_engine_get_devices(eng,&v,1)==1);
+    CHECK(rose_queries==4 && v.battery_percent==99 && v.battery_parts && !v.cached_reading);
+    rose_online = 0;
     octans_engine_destroy(eng);
 }
 
@@ -1906,6 +1951,7 @@ int main(void) {
     test_reconnect(ini);
     test_auto(dir);
     test_g435();
+    test_rose_budsfeel();
     test_a7_dock();
     test_receiver_io();
     test_qingyu_idle();

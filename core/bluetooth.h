@@ -23,6 +23,7 @@ typedef struct octans_bt_battery {
     int is_ble;               /**< 1 if BTHLE/BTHLEDEVICE node */
     int has_audio_service;    /**< 1 if A2DP/HFP/HSP audio profile UUID seen */
     uint32_t class_of_device; /**< Classic BT 24-bit Class of Device if known */
+    uint64_t rose_address;    /**< Live BudsFeel MK2 with matching RFCOMM service, else 0 */
 } octans_bt_battery_t;
 
 /** Extract normalized 12-hex Bluetooth MAC address from a Windows PnP instance ID. */
