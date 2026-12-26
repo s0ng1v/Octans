@@ -1,4 +1,4 @@
-/* #239. Only watch while the #61 receiver is present. The app's control
+/* #239. Only watch while a guarded receiver is present. The app's control
  * window gets keyboard headers, never mouse events or keyboard payloads. */
 #include "keyboard_activity.h"
 #include "family_request.h"
@@ -26,7 +26,7 @@ void octans_kbd_activity_sync(const octans_hid_info_t *all, size_t count, const 
         if (!octans_proto_is_write_wake_receiver(rx) || !*rx->group_key) continue;
         /* #61 also has MI_04 FF59:0061. A generic name alone is ambiguous. */
         size_t j = 0;
-        for (; j < count; ++j) {
+        for (; rx->vid == 0x05AC && j < count; ++j) {
             const octans_hid_info_t *aux = all + j;
             if (aux->interface_num == 4 && aux->usage_page == 0xFF59 && aux->usage == 0x61 &&
                 aux->input_len == 65 && aux->output_len == 65 &&

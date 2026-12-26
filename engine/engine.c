@@ -10,6 +10,7 @@
 #include "octans_core.h"
 #include "diag.h"
 #include "../core/bluetooth.h"
+#include "../core/rose.h"
 #include "../core/hid_dev.h"
 #include "../core/hid_enum.h"
 #include "../core/hid_parse.h"
@@ -72,7 +73,13 @@ typedef struct {
     uint32_t interval_ms;
 } device_interval_t;
 
+typedef struct rose_sample {
+    uint64_t address, sampled_ms, next_ms;
+    octans_rose_levels_t levels;
+} rose_sample_t;
+
 struct octans_engine {
+    rose_sample_t rose[2];
     device_interval_t intervals[OCTANS_MAX_DEVICES];
     size_t interval_count;
     uint64_t query_ids[OCTANS_MAX_DEVICES];
@@ -1179,6 +1186,40 @@ static uint64_t matched_view(const octans_engine_t *eng, size_t index) {
 
 enum { POLL_NORMAL, POLL_HOTPLUG, POLL_RECHECK };
 
+/* The BT enumerator deduplicates identical names. Scope the last sample to
+ * this engine and this address, clearing it on disconnect. Reopening RFCOMM
+ * on each UI event can block another client or disrupt subsequent reads. */
+static void read_rose(octans_engine_t *eng, rose_sample_t *s, uint64_t address, octans_proto_reading_t *r, int manual) {
+    if (s->address != address) *s = (rose_sample_t){.address=address};
+    uint64_t now = GetTickCount64();
+    uint32_t interval = interval_for(eng, r->stable_id);
+    if (interval < 60000) interval = 60000;
+    int fresh = 0;
+    if (manual || now >= s->next_ms) {
+        octans_rose_levels_t levels;
+        fresh = octans_rose_query(address, &levels);
+        now = GetTickCount64();
+        if (fresh) {
+            s->levels = levels;
+            s->sampled_ms = now;
+        }
+        s->next_ms = now + interval;
+    }
+    r->kind = OCTANS_DEV_EARBUDS;
+    wcscpy(r->brand, L"ROSE");
+    /* The normal live Windows reading remains usable if the service is
+     * busy. Never mix its overall level with old individual parts. */
+    if (!s->sampled_ms || now - s->sampled_ms > interval + 45000u) return;
+    strcpy(r->source_tag, "rose_rfcomm");
+    r->cached_reading = !fresh;
+    r->power_state = OCTANS_PWR_DISCHARGING;
+    r->battery_percent = s->levels.level;
+    r->battery_left = s->levels.left;
+    r->battery_right = s->levels.right;
+    r->battery_case = s->levels.box;
+    r->battery_parts = 1;
+}
+
 static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int reason) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
 
@@ -1532,7 +1573,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                             &slot->latest, &slot->initialized, manual);
                     else
                         ok = octans_proto_poll_by_fa09(&g_protocols[p], info, &slot->dev,
-                            &slot->latest, &slot->initialized, manual, listen_only);
+                            &slot->latest, &slot->initialized, manual, listen_only,
+                            eng->keyboard_policy[i] == FA09_G98V2 && modes[i] != QUERY_PASSIVE);
                     /* A silent keyboard must not keep an old charging indication indefinitely. */
                     if (ok && listen_only && slot->latest.cached_reading) {
                         ok = 0;
@@ -1544,10 +1586,13 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                                 break;
                             }
                         }
-                        /* B98 wakes with just an online event. Keep the sleeping
-                         * sample private to this handle, never export stale polls. */
+                        /* B98/G98 V2 wake with just an online event. Keep the
+                         * sleeping sample private to this handle, never
+                         * export stale polls. */
                         if (!ok && !(slot->latest.power_state == OCTANS_PWR_SLEEPING &&
-                                     octans_proto_is_ilovbee_b98_receiver(info)))
+                                     (octans_proto_is_ilovbee_b98_receiver(info) ||
+                                      octans_proto_is_mchose_g98v2_receiver(info) ||
+                                      eng->keyboard_policy[i] == FA09_G87)))
                             slot->latest.valid = 0;
                     }
                     if (ok) r = slot->latest;
@@ -1852,6 +1897,14 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     /* Family 16: Windows Bluetooth DEVPKEY_Bluetooth_Battery */
     octans_bt_battery_t bts[OCTANS_MAX_BT_DEVICES];
     size_t bt_count = octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
+    /* Keep deadlines per address. A second pair must not reset the first
+     * one's throttle. Extra pairs retain the Windows reading. */
+    for (size_t k = 0; k < ARRAYSIZE(eng->rose); ++k) {
+        size_t j = 0;
+        for (; j < bt_count; ++j)
+            if (bts[j].is_connected == 1 && bts[j].rose_address == eng->rose[k].address) break;
+        if (j == bt_count) eng->rose[k] = (rose_sample_t){0};
+    }
     for (size_t i = 0; i < bt_count && rcount < 64; ++i) {
         octans_proto_reading_t r;
         octans_reading_init(&r);
@@ -1889,6 +1942,15 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             snprintf(r.stable_id, sizeof(r.stable_id), "bt:%.*s", 58, inst_utf8);
         }
         snprintf(r.source_tag, sizeof(r.source_tag), "bt_devpkey");
+        if (bts[i].rose_address && bts[i].is_connected == 1) {
+            if (scan_invalid(eng)) goto interrupted;
+            rose_sample_t *slot = NULL;
+            for (size_t k = 0; k < ARRAYSIZE(eng->rose); ++k) {
+                if (eng->rose[k].address == bts[i].rose_address) { slot = &eng->rose[k]; break; }
+                if (!eng->rose[k].address) slot = &eng->rose[k];
+            }
+            if (slot) read_rose(eng, slot, bts[i].rose_address, &r, manual);
+        }
         readings[rcount++] = r;
     }
 

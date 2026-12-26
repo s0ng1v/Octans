@@ -10,6 +10,7 @@
 #include <windows.devices.bluetooth.h>
 
 #include "bluetooth.h"
+#include "rose.h"
 #include "hid_enum.h"
 
 #include <stdlib.h>
@@ -522,6 +523,7 @@ octans_device_kind_t octans_bt_infer_kind(const wchar_t *name,
             {L"orochi", OCTANS_DEV_MOUSE}, {L"superlight", OCTANS_DEV_MOUSE},
             {L"l8 max", OCTANS_DEV_MOUSE}, {L"m720", OCTANS_DEV_MOUSE},
             {L"triathlon", OCTANS_DEV_MOUSE},
+            {L"rsr5s", OCTANS_DEV_MOUSE}, /* JamesDonkey RSR5S advertises only "RSR5S" */
             {L"鼠标", OCTANS_DEV_MOUSE},
             {L"keyboard", OCTANS_DEV_KEYBOARD}, {L"keychron", OCTANS_DEV_KEYBOARD},
             {L"mx keys", OCTANS_DEV_KEYBOARD}, {L"k380", OCTANS_DEV_KEYBOARD},
@@ -573,6 +575,7 @@ typedef struct bt_pnp_group {
     int is_ble;
     int is_classic_root;
     int is_ble_root;
+    int rose_root, rose_service, classic_live, classic_name_checked;
     int is_handsfree;
     int has_audio_service;
     uint32_t class_of_device;
@@ -743,6 +746,7 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
             if (_wcsnicmp(inst_id, L"BTHLE", 5) == 0) g->is_ble = 1;
             if (is_ble_root) g->is_ble_root = 1;
             if (is_classic_root) g->is_classic_root = 1;
+            if (octans_rose_service(inst_id)) g->rose_service = 1;
 
             if (contains_nocase(inst_id, L"0000110b-") ||
                 contains_nocase(inst_id, L"0000111e-") ||
@@ -760,6 +764,7 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
                 ctype == DEVPROP_TYPE_BOOLEAN) {
                 g->has_pnp_conn = 1;
                 if (cval != 0) g->pnp_connected = 1;
+                if (is_classic_root && cval != 0) g->classic_live = 1;
             }
 
             /* Query DEVPKEY_Bluetooth_ClassOfDevice if present */
@@ -775,11 +780,16 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
                 }
             }
 
-            if ((is_ble_root || is_classic_root) && !g->root_name[0]) {
+            if (((is_ble_root || is_classic_root) && !g->root_name[0]) ||
+                (is_classic_root && !g->classic_name_checked)) {
                 wchar_t rname[64];
                 read_devnode_name(hdev, &info, rname);
+                if (is_classic_root && rname[0]) {
+                    g->classic_name_checked = 1;
+                    g->rose_root = !_wcsicmp(rname, L"ROSE BudsFeel MK2");
+                }
                 clean_bt_name(rname);
-                if (rname[0]) {
+                if (rname[0] && !g->root_name[0]) {
                     wcsncpy(g->root_name, rname, 63);
                     g->root_name[63] = L'\0';
                 }
@@ -836,6 +846,9 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
                 break;
             }
         }
+        /* The Classic root and service must be in the same MAC group. Leave
+         * passive diagnostics on Windows properties, even with a matched device. */
+        int rose = !evidence && g->rose_root && g->rose_service && g->mac[0] && g->has_audio_service;
         if (!evidence && (!g->has_battery || g->battery_val <= 0)) continue;
 
         int pnp_conn = g->has_pnp_conn ? (g->pnp_connected ? 1 : 0) : -1;
@@ -849,6 +862,10 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
             g->has_battery ? g->battery_val : -1, g->container,
             g->is_ble_root, g->is_classic_root, system_fallback};
         int live = octans_bt_evidence_live(&status);
+        /* A service record can survive a disconnect. Require the normal
+         * three-source battery check AND Classic presence for RFCOMM.
+         * Keep the standard Windows path if only BLE is online. */
+        rose = rose && live && addr && (classic_conn == 1 || (classic_conn < 0 && g->classic_live));
         if (!live && !evidence) continue;
 
         const wchar_t *display_name = g->root_name[0]
@@ -871,6 +888,7 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
         item.is_ble = g->is_ble;
         item.has_audio_service = g->has_audio_service;
         item.class_of_device = g->class_of_device;
+        if (rose) item.rose_address = addr;
         item.battery_percent = (int8_t)(g->battery_val <= 100 ? g->battery_val : 100);
 
         if (evidence) {

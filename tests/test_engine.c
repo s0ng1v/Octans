@@ -6,6 +6,7 @@
 #include "octans_core.h"
 #include "octans_ui_api.h"
 #include "../core/bluetooth.h"
+#include "../core/rose.h"
 #include "../core/ble_adverts.h"
 #include "../core/xinput.h"
 #include "../engine/family_request.h"
@@ -1719,6 +1720,52 @@ static void test_keyboard_activity_window(void) {
     ASSERT_TRUE(octans_kbd_activity_quiet("rx", 5100));
     octans_kbd_activity_sync(NULL, 0, NULL);
     ASSERT_TRUE(!octans_kbd_activity_quiet("rx", 6000));
+}
+
+static void test_idle_keyboard_receivers(void) {
+    octans_hid_info_t h[2] = {
+        {.vid=0x260D,.pid=0x37,.version=0x0102,.usage_page=12,.usage=1,.interface_num=3,
+         .feature_len=65,.product=L"USB 2.4G Receiver",.group_key="key"},
+        {.usage_page=1,.usage=6,.path=L"keyboard",.group_key="key"}
+    };
+    octans_proto_reading_t r;
+    const uint8_t report[65]={0,0x12,4,7,0x80,0,0,0,53,100};
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_dareu_tg(report,65,&r) && r.battery_percent==53);
+    int hits=0;
+    for (size_t i=0;i<g_protocols_count;++i) hits+=!!octans_proto_matches_iface(&g_protocols[i],h);
+    ASSERT_EQ_INT(1,hits);
+    h[0].version++;
+    ASSERT_TRUE(!octans_proto_is_write_wake_receiver(h));
+    h[0].version--;
+    for (int k=0;k<2;k++) {
+        if (k) h[0]=(octans_hid_info_t){.vid=0x6D66,.pid=0x8572,.usage_page=0xFF60,.usage=0x61,
+            .input_len=33,.output_len=33,.product=L"AULA-Neos75 dongle",.group_key="key"};
+        h[1].vid=h[0].vid; h[1].pid=h[0].pid;
+        ASSERT_TRUE(octans_proto_is_write_wake_receiver(h));
+        h[0].is_bluetooth=1;
+        ASSERT_TRUE(!octans_proto_is_write_wake_receiver(h));
+        h[0].is_bluetooth=0;
+        octans_kbd_activity_sync(h,2,NULL);
+        ASSERT_TRUE(octans_kbd_activity_quiet("key",1000));
+        octans_kbd_activity_note(octans_hotplug_path_key(h[1].path),2000);
+        ASSERT_TRUE(!octans_kbd_activity_quiet("key",2200));
+        ASSERT_TRUE(octans_kbd_activity_quiet("key",32000));
+        octans_kbd_activity_sync(NULL,0,NULL);
+        octans_merge_state_t m;
+        octans_merge_init(&m);
+        r.vid=h[0].vid; r.pid=h[0].pid; r.conn=OCTANS_CONN_DONGLE_24G;
+        r.kind=OCTANS_DEV_KEYBOARD; strcpy(r.poll_group,"key");
+        octans_merge_apply(&m,&r,1,1000);
+        ASSERT_TRUE(octans_merge_hold_keyboard(&m,"key"));
+        octans_merge_apply(&m,NULL,0,400000);
+        ASSERT_TRUE(m.slots[0].in_use && m.slots[0].view.cached_reading && m.slots[0].last_valid_ms==1000);
+        /* The engine clears this one-scan marker after exporting the view. */
+        ASSERT_EQ_INT(OCTANS_DEFER_QUIET,m.slots[0].poll_deferred);
+        m.slots[0].poll_deferred=0;
+        octans_merge_apply(&m,NULL,0,420000);
+        ASSERT_TRUE(!m.slots[0].in_use);
+    }
 }
 
 static void test_poll_interval_config(void) {
@@ -3518,6 +3565,14 @@ static void test_v123_mchose_qhw_glw_and_flydigi(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_flydigi_v2(apex5_rep, sizeof(apex5_rep), 0x2501u, 1, &r));
 
     /* Flydigi V2 Protocol Table Routing (0xFFA0 and byte-swapped 0xA0FF) */
+    /* CoolerFactory: BS2/BS2 Pro/BS3 share the gamepads' usage page. */
+    static const uint16_t coolers[] = {0x1001u, 0x1002u, 0x1003u, 0x1004u, 0x1005u, 0x1101u, 0x1105u};
+    for (size_t i = 0; i < sizeof(coolers) / sizeof(coolers[0]); ++i) {
+        octans_hid_info_t bs = {.vid=0x37D7u, .pid=coolers[i], .usage_page=0xFFA0u, .usage=1u};
+        ASSERT_TRUE(octans_proto_no_power_group(&bs, &bs, 1u));
+        ASSERT_EQ_INT(-1, first_matching_variant(0x37D7u, coolers[i], 0xFFA0u, 1u, 1));
+        ASSERT_EQ_INT(-1, first_matching_variant(0x37D7u, coolers[i], 0xA0FFu, 0u, 2));
+    }
     ASSERT_EQ_INT((int)VAR_INDEP_FLYDIGI_V2, first_matching_variant(0x37D7u, 0x2501u, 0xFFA0u, 0x0001u, 2));
     ASSERT_EQ_INT((int)VAR_INDEP_FLYDIGI_V2, first_matching_variant(0x37D7u, 0x2401u, 0xFFA0u, 0x0001u, 1));
     ASSERT_EQ_INT((int)VAR_INDEP_FLYDIGI_V2, first_matching_variant(0x37D7u, 0x2502u, 0xFFA0u, 0x0001u, 1));
@@ -6950,6 +7005,16 @@ static void test_v1228_issues_batch(void) {
     wcscpy(aurora.product, L"Aurora80 RGB");
     ASSERT_EQ_INT(VAR_KB_WOB_ZEN65, first_matching_variant_info(&aurora));
     ASSERT_TRUE(octans_proto_skip_generic_iface(&aurora));
+    octans_hid_info_t wave = aurora;
+    wcscpy(wave.product,L"Wireless 2.4G Dongle");
+    ASSERT_TRUE(!octans_proto_skip_generic_iface(&wave));
+    wcscpy(wave.manufacturer,L"RDMCTMZT");
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&wave));
+    ASSERT_EQ_INT(VAR_KB_WOB_ZEN65,first_matching_variant_info(&wave));
+    wave.usage_page=0xFF00; wave.usage=1; wave.interface_num=2;
+    wave.input_len=wave.output_len=64;
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&wave));
+    ASSERT_TRUE(first_matching_variant_info(&wave)!=VAR_KB_WOB_ZEN65);
     aurora.pid = 0x3004u;
     ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&aurora));
     uint8_t session[33] = {0,0xAA,0x30,0,0,0x18,0,0,0x0F};
@@ -8131,6 +8196,55 @@ static const proto_entry_t *unique_protocol_entry(const octans_hid_info_t *info)
         found = &g_protocols[i];
     }
     return found;
+}
+
+static void test_zd_ultimate_wired(void) {
+    /* #139 plug/unplug trace: the receiver has the same report sizes and usage. */
+    octans_hid_info_t wired = {.vid=0x413D, .pid=0x2104, .usage_page=0xFF7A, .usage=1,
+        .interface_num=2, .input_len=65, .output_len=65, .product=L"XBOX 360 For Windows"};
+    const proto_entry_t *entry = unique_protocol_entry(&wired);
+    ASSERT_TRUE(entry && entry->variant == VAR_INDEP_ZD_ULTIMATE && entry->tx == TX_OUTPUT_INTR);
+    if (!entry) return;
+    octans_proto_reading_t r;
+    octans_proto_init_reading_from_entry(entry, &wired, &r);
+    ASSERT_TRUE(r.kind == OCTANS_DEV_GAMEPAD && r.conn == OCTANS_CONN_WIRED);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"ZD Ultimate Legend"));
+    octans_hid_info_t other = wired;
+    other.pid = 0x2204;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&other));
+    other = wired; other.interface_num = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&other));
+    other = wired; other.usage_page = 0xFF00;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&other));
+    other = wired; other.output_len = 64;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&other));
+    other = wired; other.input_len = 64;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&other));
+    other = wired; other.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&other));
+    other = wired; other.is_system_exclusive = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&other));
+
+    uint8_t ack[65] = {0, 0x30, 0x55, 0xAA, 0xD0, 1};
+    ack[10] = 5; ack[11] = 61; ack[12] = 44;
+    ASSERT_TRUE(octans_proto_parse_indep(ack, sizeof(ack), VAR_INDEP_ZD_ULTIMATE, &r));
+    ASSERT_TRUE(r.valid && r.battery_percent == 61 && r.power_state == OCTANS_PWR_UNKNOWN);
+    ASSERT_TRUE(!octans_proto_parse_indep(ack, 64u, VAR_INDEP_ZD_ULTIMATE, &r));
+    for (unsigned i = 0; i < 6; ++i) {
+        ack[i] ^= 1;
+        ASSERT_TRUE(!octans_proto_parse_indep(ack, sizeof(ack), VAR_INDEP_ZD_ULTIMATE, &r));
+        ack[i] ^= 1;
+    }
+    uint8_t idle[65] = {0, 1, 1, 0, 1, 0, 0, 9, 0, 0xC0};
+    ASSERT_TRUE(!octans_proto_parse_indep(idle, sizeof(idle), VAR_INDEP_ZD_ULTIMATE, &r));
+    ack[11] = 0;
+    ASSERT_TRUE(octans_proto_parse_indep(ack, sizeof(ack), VAR_INDEP_ZD_ULTIMATE, &r));
+    ASSERT_EQ_INT(0, r.battery_percent);
+    ack[11] = 100;
+    ASSERT_TRUE(octans_proto_parse_indep(ack, sizeof(ack), VAR_INDEP_ZD_ULTIMATE, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ack[11] = 101;
+    ASSERT_TRUE(!octans_proto_parse_indep(ack, sizeof(ack), VAR_INDEP_ZD_ULTIMATE, &r));
 }
 
 static void test_g3_pro(void) {
@@ -11869,13 +11983,45 @@ static void test_v212_issues_batch(void) {
     octans_hid_info_t info;
     const proto_entry_t *matched = NULL;
 
-    /* 1. #134 Razer Nari Ultimate (1532:051A held until verified 051A capture) + BSV2_2020 64B Feature & offline guard */
+    /* 1. #134 Nari Ultimate probe + Synapse 4 1306 AudioAvneraDevice.
+     * Use simulated payloads. The 0528 parser uses a different state byte. */
     memset(&info, 0, sizeof(info));
     info.vid = 0x1532u; info.pid = 0x051Au; info.interface_num = 5;
     info.usage_page = 0xFF00u; info.usage = 0x0001u;
     info.input_len = 64u; info.output_len = 64u; info.feature_len = 64u;
     ASSERT_TRUE(first_matching_variant_info(&info) != (int)VAR_RAZER_BSV2_2020);
-    ASSERT_EQ_INT(0, octans_proto_skip_generic(0x1532u, 0x051Au));
+    ASSERT_EQ_INT(VAR_RAZER_NARI_ULTIMATE, first_matching_variant_info(&info));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x1532u, 0x051Au));
+    for (int i = 0; i < 9; ++i) {
+        octans_hid_info_t other = info;
+        switch (i) {
+        case 0: other.usage_page = 0x000C; break;
+        case 1: other.usage_page = 0xFFC0; break;
+        case 2: other.interface_num = 4; break;
+        case 3: other.feature_len = 65; break;
+        case 4: other.is_bluetooth = 1; break;
+        case 5: other.is_system_exclusive = 1; break;
+        case 6: other.pid = 0x051C; break;
+        case 7: other.output_len = 0; break;
+        default: other.input_len = 0; break;
+        }
+        ASSERT_TRUE(first_matching_variant_info(&other) != (int)VAR_RAZER_NARI_ULTIMATE);
+    }
+    uint8_t avnera[64] = {0xFF,0x0F,5,0xFE,0x12,4,0x1F,8,5,5,0,2,0,0,73};
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_razer_nari(avnera, 64, &r));
+    ASSERT_EQ_INT(73, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    avnera[9] = 3; avnera[11] = 6;
+    ASSERT_TRUE(octans_proto_parse_razer_nari(avnera, 64, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_TRUE(!octans_proto_parse_razer_nari(avnera, 14, &r));
+    avnera[3] = 0xFD;
+    ASSERT_TRUE(!octans_proto_parse_razer_nari(avnera, 64, &r));
+    avnera[3] = 0xFE; avnera[14] = 101;
+    ASSERT_TRUE(!octans_proto_parse_razer_nari(avnera, 64, &r));
+    memset(avnera + 9, 0, 6);
+    ASSERT_TRUE(!octans_proto_parse_razer_nari(avnera, 64, &r));
 
     memset(&info, 0, sizeof(info));
     info.vid = 0x1532u; info.pid = 0x0528u; info.interface_num = 5;
@@ -13201,6 +13347,226 @@ static void test_ilovbee_b98_24g(void) {
     ASSERT_EQ_INT(0, octans_proto_apply_ilovbee_b98_online(NULL, 0));
 }
 
+/* MCHOSE G98 V2 / UT98 2.4G receiver (41E4:2004, SINOWEALTH
+ * "MCHOSE 2.4G Wireless", rev 0x0114). Frames below are the captured
+ * diagnostic frames (desensitized) plus synthetic offline/UT98 variants
+ * built from the official M HUB protocol. The receiver used to be
+ * wildcard-matched as headset/HID4D/mouse with no_valid_reading. */
+static void test_mchose_g98v2_24g(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x41E4u;
+    info.pid = 0x2004u;
+    info.version = 0x0114u;
+    info.interface_num = 1;
+    info.usage_page = 0xFF02u;
+    info.usage = 0x0002u;
+    info.input_len = 20u;
+    info.output_len = 20u;
+    wcsncpy(info.manufacturer, L"SINOWEALTH", 63);
+    wcsncpy(info.product, L"MCHOSE 2.4G Wireless", 63);
+
+    ASSERT_TRUE(octans_proto_is_mchose_g98v2_receiver(&info));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+
+    const proto_entry_t *g98 = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        const proto_entry_t *e = &g_protocols[i];
+        if (e->variant == VAR_KB_MCHOSE_BY && e->tx == TX_LISTEN &&
+            octans_dec16(e->vid, 1u) == 0x41E4u && octans_dec16(e->pid, 2u) == 0x2004u)
+            g98 = e;
+    }
+    ASSERT_TRUE(g98 != NULL);
+    ASSERT_EQ_INT((int)OCTANS_DEV_KEYBOARD, (int)g98->kind);
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)g98->conn);
+    ASSERT_TRUE(octans_proto_entry_is_passive(g98));
+    ASSERT_TRUE(octans_proto_matches_iface(g98, &info));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+
+    /* Sibling collections (FF00 Feature headset bait, FF01 HID4D/mouse
+     * bait, FF02:0001, exclusive keyboard/mouse, MI_00) match no row. */
+    static const struct { int mi; uint16_t up, u, in, out, feat; int excl; } sibs[] = {
+        {1, 0xFF00, 0x0001, 0, 0, 6, 0},
+        {1, 0xFF00, 0x0001, 0, 0, 1032, 0},
+        {1, 0xFF01, 0x0001, 0, 0, 8, 0},
+        {1, 0xFF02, 0x0001, 4, 0, 0, 0},
+        {1, 0x0001, 0x0006, 16, 0, 0, 1},
+        {1, 0x0001, 0x0002, 8, 0, 0, 1},
+        {1, 0x000C, 0x0001, 3, 0, 0, 0},
+        {0, 0x0001, 0x0006, 9, 2, 0, 1},
+    };
+    octans_hid_info_t group[1 + sizeof(sibs) / sizeof(sibs[0])];
+    group[0] = info;
+    for (size_t i = 0; i < sizeof(sibs) / sizeof(sibs[0]); ++i) {
+        octans_hid_info_t *s = &group[i + 1];
+        *s = info;
+        s->interface_num = sibs[i].mi;
+        s->usage_page = sibs[i].up;
+        s->usage = sibs[i].u;
+        s->input_len = sibs[i].in;
+        s->output_len = sibs[i].out;
+        s->feature_len = sibs[i].feat;
+        s->is_system_exclusive = sibs[i].excl;
+        ASSERT_TRUE(!octans_proto_matches_iface(g98, s));
+        ASSERT_EQ_INT(-1, first_matching_variant_info(s));
+    }
+    uint8_t policy[sizeof(group) / sizeof(group[0])];
+    octans_proto_classify_fa09(group, sizeof(group) / sizeof(group[0]), policy);
+    ASSERT_EQ_INT(FA09_G98V2, policy[0]);
+    ASSERT_TRUE(octans_fa09_passive(policy[0]));
+    for (size_t i = 1; i < sizeof(group) / sizeof(group[0]); ++i)
+        ASSERT_EQ_INT(FA09_SKIP, policy[i]);
+
+    /* Same VID, other PID / other strings / Bluetooth: no claim. */
+    octans_hid_info_t other = info;
+    other.pid = 0x2001u;
+    ASSERT_TRUE(!octans_proto_is_mchose_g98v2_receiver(&other));
+    ASSERT_TRUE(!octans_proto_matches_iface(g98, &other));
+    other = info;
+    wcsncpy(other.manufacturer, L"Other", 63);
+    ASSERT_TRUE(!octans_proto_is_mchose_g98v2_receiver(&other));
+    ASSERT_TRUE(!octans_proto_matches_iface(g98, &other));
+    other = info;
+    other.is_bluetooth = 1;
+    ASSERT_TRUE(!octans_proto_is_mchose_g98v2_receiver(&other));
+    ASSERT_TRUE(!octans_proto_matches_iface(g98, &other));
+    other = info;
+    wcsncpy(other.product, L"MCHOSE UT98 2.4G", 63);
+    ASSERT_TRUE(octans_proto_is_mchose_g98v2_receiver(&other));
+    ASSERT_TRUE(octans_proto_matches_iface(g98, &other));
+
+    /* Official read-only queries: model 13 05...19, battery 13 4A...5E. */
+    uint8_t req[20];
+    octans_proto_build_mchose_by_model(req);
+    ASSERT_EQ_INT(0x13, req[0]);
+    ASSERT_EQ_INT(0x05, req[1]);
+    ASSERT_EQ_INT(0x01, req[2]);
+    ASSERT_EQ_INT(0x19, req[19]);
+    octans_proto_build_mchose_by_wireless(req);
+    ASSERT_EQ_INT(0x13, req[0]);
+    ASSERT_EQ_INT(0x4A, req[1]);
+    ASSERT_EQ_INT(0x5E, req[19]);
+
+    uint8_t model[6];
+    uint8_t model_g98[20] = {0x13, 0x05, 0x01, 0x00, 0x06, 0x0A, 0, 0, 0, 0, 0x18,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0x41};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_model(model_g98, 20, model));
+    ASSERT_TRUE(octans_proto_mchose_by_model_name(model) != NULL);
+    ASSERT_EQ_INT(0, wcscmp(octans_proto_mchose_by_model_name(model), L"MCHOSE G98 V2"));
+    ASSERT_EQ_INT(0, wcscmp(octans_proto_mchose_by_model_name((uint8_t[]){3,0,0,0,2,0x1C}), L"MCHOSE G87"));
+    ASSERT_EQ_INT(0, wcscmp(octans_proto_mchose_by_model_name((uint8_t[]){10,0,0,0,0,0x34}), L"MCHOSE G87 V2"));
+    uint8_t model_ut98[20] = {0x13, 0x05, 0x01, 0x00, 0x06, 0x0A, 0, 0, 0, 0, 0x2B,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0x54};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_model(model_ut98, 20, model));
+    ASSERT_EQ_INT(0, wcscmp(octans_proto_mchose_by_model_name(model), L"MCHOSE UT98"));
+    uint8_t model_other[20] = {0x13, 0x05, 0x01, 0x00, 0x06, 0x0A, 0, 0, 0, 0, 0x03,
+                               0, 0, 0, 0, 0, 0, 0, 0, 0x2C};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_model(model_other, 20, model));
+    ASSERT_TRUE(octans_proto_mchose_by_model_name(model) == NULL);
+    model_g98[19] ^= 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_model(model_g98, 20, model));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_model(model_ut98, 19, model));
+
+    octans_proto_reading_t r, cur;
+    uint8_t q_dis94[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x5E, 0x00,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBE};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(q_dis94, 20, 0, &r));
+    ASSERT_EQ_INT(94, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    uint8_t q_chg94[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x5E, 0x10,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCE};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(q_chg94, 20, 0, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    uint8_t q_full[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x11,
+                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xD5};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(q_full, 20, 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Passive events from the capture: 94% dis/chg, bogus 50%, 100%. */
+    uint8_t ev_dis94[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x5E, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x85};
+    uint8_t ev_chg94[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x5E, 0x10,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x95};
+    uint8_t ev_bogus50[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x32, 0x10,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x69};
+    uint8_t ev_chg100[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x10,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9B};
+    uint8_t ev_full100[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x01,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x8C};
+    uint8_t ev_dis95[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x5F, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x86};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis94, 20, NULL, &r));
+    ASSERT_EQ_INT(94, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    cur = r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_chg94, 20, &cur, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    cur = r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_bogus50, 20, &cur, &r));
+    ASSERT_EQ_INT(94, r.battery_percent); /* bogus plug-in 50% suppressed */
+    ASSERT_TRUE(r.cached_reading);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_chg100, 20, &cur, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_full100, 20, NULL, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis95, 20, NULL, &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* Online wake captured; offline is the synthetic counterpart. */
+    int connected = -1;
+    uint8_t ev_wake[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x02, 0x01,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x25};
+    uint8_t ev_sleep[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x02, 0x00,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x24};
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_online_event(ev_wake, 20, &connected));
+    ASSERT_EQ_INT(1, connected);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_online_event(ev_sleep, 20, &connected));
+    ASSERT_EQ_INT(0, connected);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ilovbee_b98_event(ev_dis95, 20, NULL, &r));
+    ASSERT_EQ_INT(1, octans_proto_apply_ilovbee_b98_online(&r, 0));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(1, octans_proto_apply_ilovbee_b98_online(&r, 1));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* Rejections: config dump, model frame as battery, 0% / >100%,
+     * bad checksum, truncated, all-zero. Unknown is never a real 0%. */
+    uint8_t cfg[20] = {0x13, 0x41, 0x25, 0x00, 0x04, 0x05, 0x5E, 0x00, 0};
+    cfg[19] = octans_crc_sum_range(cfg, 0u, 18u);
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(cfg, 20, NULL, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(cfg, 20, 0, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by_model(cfg, 20, model));
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(model_ut98, 20, NULL, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(model_ut98, 20, 0, &r));
+    uint8_t ev_zero[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x00, 0x00,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x27};
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(ev_zero, 20, NULL, &r));
+    uint8_t ev_over[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x65, 0x00,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x8C};
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(ev_over, 20, NULL, &r));
+    uint8_t bad[20];
+    memcpy(bad, ev_dis94, sizeof(bad));
+    bad[19] ^= 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(bad, 20, NULL, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(ev_dis94, 19, NULL, &r));
+    uint8_t zeros[20] = {0};
+    ASSERT_EQ_INT(0, octans_proto_parse_ilovbee_b98_event(zeros, 20, NULL, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(zeros, 20, 0, &r));
+}
+
 /* Issue #143: EWEADN Smart875 shares 0C45:FEFE (2.4G) / 0C45:8006 (wired) with GANSS/AULA/LANGTU/
  * Valkyrie. Product-guarded variant: AA 10 18 query, 55 10 18 reply, body[17]=pct, body[18]=charging. */
 /* ---- Leadjoy (动感指尖) 天剑Pro / Xeno Pro, 2.4G (4131:830A MI_03) ----
@@ -14051,6 +14417,145 @@ static void test_receiver_interfaces_212_217_222_223(void) {
     ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&h));
 }
 
+/* Razer BlackWidow V3 Mini HyperSpeed, 2.4G receiver 1532:0271 rev 0100.
+ * Collections and frames below were captured from the real receiver. */
+static void test_razer_blackwidow_v3_mini_hyperspeed(void) {
+    octans_hid_info_t h = {.vid = 0x1532, .pid = 0x0271, .version = 0x0100, .interface_num = 3,
+        .usage_page = 0x000C, .usage = 1, .feature_len = 91,
+        .manufacturer = L"Razer", .product = L"Razer BlackWidow V3 Mini", .group_key = "bw3mini"};
+    const proto_entry_t *entry = first_matching_entry_two_pass(&h);
+    ASSERT_TRUE(entry != NULL);
+    if (!entry) return;
+    ASSERT_EQ_INT(0x0271, octans_dec16(entry->pid, 2u));
+    ASSERT_EQ_INT(FAM_RAZER90, entry->family);
+    ASSERT_EQ_INT(VAR_RAZER90_KB_WIRELESS, entry->variant);
+    ASSERT_EQ_INT(TX_FEATURE, entry->tx);
+    /* Not a DualLink pair: no peer discovery round trip on this receiver. */
+    ASSERT_TRUE(!octans_razer_dual_receiver(&h));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x1532u, 0x0271u));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&h));
+
+    octans_proto_reading_t r;
+    octans_proto_init_reading_from_entry(entry, &h, &r);
+    ASSERT_EQ_INT(OCTANS_DEV_KEYBOARD, r.kind);
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, r.conn);
+    ASSERT_TRUE(!wcscmp(r.brand, L"Razer"));
+    ASSERT_TRUE(!wcscmp(r.name, L"Razer BlackWidow V3 Mini HyperSpeed"));
+    ASSERT_TRUE(!r.valid && r.battery_percent == -1);
+
+    /* Only the Feature-only 91-byte mailbox may be queried. */
+    octans_hid_info_t bad;
+#define BW3MINI_REJECT(field, val) do { bad = h; bad.field = (val); \
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad)); } while (0)
+    BW3MINI_REJECT(feature_len, 90);
+    BW3MINI_REJECT(feature_len, 64);
+    BW3MINI_REJECT(input_len, 3);
+    BW3MINI_REJECT(output_len, 2);
+    BW3MINI_REJECT(interface_num, 4);
+    BW3MINI_REJECT(usage_page, 0x0059);
+    BW3MINI_REJECT(usage, 2);
+    BW3MINI_REJECT(open_error, 5);
+    BW3MINI_REJECT(is_bluetooth, 1);
+    BW3MINI_REJECT(is_system_exclusive, 1);
+#undef BW3MINI_REJECT
+    /* The receiver also enumerates mouse (MI_01/MI_02 0001:0002) and keyboard
+     * (0001:0006) collections plus two 0059:0001 Feature siblings. Neither the
+     * wildcard mouse row nor the MI_02 wildcard keyboard row may claim them. */
+    bad = h; bad.interface_num = 2; bad.usage_page = 1; bad.usage = 2;
+    bad.feature_len = 0; bad.input_len = 9; bad.is_system_exclusive = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    ASSERT_TRUE(!octans_proto_query_iface_ex(entry, &bad, &bad, 1, 0, 0, &r));
+    bad.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    bad.is_bluetooth = 0;
+    bad.interface_num = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    bad.interface_num = 2; bad.usage = 6;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    bad = h; bad.interface_num = 4; bad.usage_page = 0x0059; bad.feature_len = 64;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    bad.interface_num = 5;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    /* The generic rows are untouched for other Razer receivers. */
+    bad = h; bad.pid = 0x025Au; bad.interface_num = 2; bad.usage_page = 1; bad.usage = 6;
+    bad.is_system_exclusive = 1;
+    ASSERT_EQ_INT(VAR_RAZER90_KB_WIRELESS, first_matching_variant_two_pass(&bad));
+    ASSERT_EQ_INT(0, octans_proto_skip_generic(0x1532u, 0x025Au));
+
+    /* Requests carry the keyboard steering bit (0x80 | sequence 0..30). */
+    uint8_t pkt[91];
+    uint8_t seq = 0;
+    ASSERT_TRUE(octans_razer_charge_first(&h));
+    octans_proto_build_razer90(octans_razer_next_tx(h.pid, &seq), 0x84, pkt);
+    ASSERT_EQ_INT(0x00, pkt[0]);
+    ASSERT_EQ_INT(0x80, pkt[2]);
+    ASSERT_EQ_INT(0x02, pkt[6]);
+    ASSERT_EQ_INT(0x07, pkt[7]);
+    ASSERT_EQ_INT(0x84, pkt[8]);
+    ASSERT_EQ_INT(0x81, pkt[89]);
+    octans_proto_build_razer90(octans_razer_next_tx(h.pid, &seq), 0x80, pkt);
+    ASSERT_EQ_INT(0x81, pkt[2]);
+    ASSERT_EQ_INT(0x80, pkt[8]);
+    ASSERT_EQ_INT(0x85, pkt[89]);
+
+    /* 2026-12-19 standalone query while Synapse reported 60%, not charging.
+     * Only the measured header, value and checksum bytes are kept. */
+    const uint8_t live_charge[91] = {0x00,0x02,0x80,0x00,0x00,0x00,0x02,0x07,0x84,0x00,0x00,[89]=0x81};
+    const uint8_t live_level[91]  = {0x00,0x02,0x81,0x00,0x00,0x00,0x02,0x07,0x80,0x00,0x99,[89]=0x1C};
+    uint8_t st = 0, val = 0xFF;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(live_charge, 91, 0x84u, 0x80u, &st, &val));
+    ASSERT_EQ_INT(0x02, st);
+    ASSERT_EQ_INT(0x00, val);
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(live_level, 91, 0x80u, 0x81u, &st, &val));
+    ASSERT_TRUE(octans_proto_razer_status_is_level(st));
+    ASSERT_EQ_INT(0x99, val);
+    ASSERT_EQ_INT(60, octans_clamp_percent(octans_round_div((uint32_t)val * 100u, 255u)));
+    /* A reply to another transaction or command is never this query's level. */
+    ASSERT_EQ_INT(0, octans_proto_parse_razer90_tx(live_level, 91, 0x80u, 0x80u, &st, &val));
+    ASSERT_EQ_INT(0, octans_proto_parse_razer90_tx(live_level, 91, 0x84u, 0x81u, &st, &val));
+    ASSERT_EQ_INT(0, octans_proto_parse_razer90_tx(live_charge, 91, 0x80u, 0x80u, &st, &val));
+    /* Busy (01) and no-response (04) replies echo the header without a level. */
+    uint8_t busy[91];
+    memcpy(busy, live_level, sizeof(busy));
+    busy[1] = 0x01;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(busy, 91, 0x80u, 0x81u, &st, &val));
+    ASSERT_TRUE(!octans_proto_razer_status_is_level(st));
+    busy[1] = 0x04;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(busy, 91, 0x80u, 0x81u, &st, &val));
+    ASSERT_TRUE(!octans_proto_razer_status_is_level(st));
+}
+
+static void test_razer_viper_ultimate_dock(void) {
+    octans_hid_info_t h = {.vid = 0x1532, .pid = 0x007B, .version = 0x0200, .interface_num = 0,
+        .usage_page = 1, .usage = 2, .feature_len = 91, .input_len = 9, .is_system_exclusive = 1};
+    ASSERT_EQ_INT(VAR_RAZER90_MOUSE, first_matching_variant_two_pass(&h));
+    ASSERT_TRUE(octans_razer_charge_first(&h));
+    ASSERT_TRUE(!octans_razer_dual_receiver(&h));
+    uint8_t seq = 30;
+    ASSERT_EQ_INT(30, octans_razer_next_tx(h.pid, &seq));
+    ASSERT_EQ_INT(0, octans_razer_next_tx(h.pid, &seq));
+    ASSERT_EQ_INT(0x81, octans_razer_next_tx(0x0271, &seq));
+    /* Captured #278 replies, including rejected fixed tx and Synapse level. */
+    const uint8_t reject[91] = {0,3,0x1F,0,0,0,2,7,0x80,[89]=0x85,[90]=4};
+    const uint8_t level[91] = {0,2,0x0C,0,0,0,2,7,0x80,0,0xC1,[89]=0x44,[90]=6};
+    uint8_t st, val;
+    ASSERT_TRUE(octans_proto_parse_razer90_tx(reject, 91, 0x80, 0x1F, &st, &val));
+    ASSERT_TRUE(!octans_proto_razer_status_is_level(st));
+    ASSERT_TRUE(octans_proto_parse_razer90_tx(level, 91, 0x80, 0x0C, &st, &val));
+    ASSERT_TRUE(octans_proto_razer_status_is_level(st));
+    ASSERT_EQ_INT(76, octans_round_div((uint32_t)val * 100u, 255u));
+    ASSERT_TRUE(!octans_proto_parse_razer90_tx(level, 91, 0x84, 0x0B, &st, &val));
+    h.pid = 0x00D7;
+    ASSERT_TRUE(!octans_razer_charge_first(&h));
+    h.pid = 0x007B;
+    h.is_bluetooth = 1;
+    ASSERT_TRUE(!octans_razer_charge_first(&h));
+    h.is_bluetooth = 0;
+    h.interface_num = 2; h.usage = 6; h.feature_len = 0;
+    ASSERT_TRUE(!octans_razer_charge_first(&h));
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&h));
+}
+
 static void test_darmoshark_ff30(void) {
     octans_proto_reading_t r;
     octans_hid_info_t m3s = {.vid=0x248A, .pid=0xFF30, .version=0xD309, .manufacturer=L"Darmoshark",
@@ -14336,6 +14841,147 @@ static void test_isolated_receivers(void) {
     info.feature_len = 0;
     info.interface_num = 0;
     ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+}
+
+/* JamesDonkey RSR5S. Collections and replies come from a real unit (receiver fw 0.1.6,
+ * mouse fw 1.0.4). Payload bytes that are not consumed here are zeroed. */
+static void test_jamesdonkey_rsr5s(void) {
+    octans_hid_info_t h = {.vid=0x362D, .pid=0xD028, .interface_num=4,
+        .usage_page=0xFFC1, .usage=1, .input_len=64, .output_len=64,
+        .product=L"Ultra-Link 8K", .group_key="rsr5s-radio"};
+    /* The wildcard MI_04 keyboard row cannot claim an unresponsive mouse. */
+    {
+        ASSERT_TRUE(octans_proto_skip_generic_iface(&h));
+        int matches=0;
+        for (size_t i=0;i<g_protocols_count;++i)
+            matches+=!!octans_proto_matches_iface(g_protocols+i,&h);
+        ASSERT_EQ_INT(1,matches);
+    }
+    const proto_entry_t *radio_row = first_matching_entry_two_pass(&h);
+    ASSERT_TRUE(radio_row != NULL);
+    if (!radio_row) return;
+    ASSERT_EQ_INT(0xD028, octans_dec16(radio_row->pid, 2u));
+    ASSERT_EQ_INT(VAR_INDEP_VGN_KC2, radio_row->variant);
+    ASSERT_EQ_INT(TX_OUTPUT_INTR, radio_row->tx);
+    ASSERT_TRUE(!(radio_row->flags & PROTO_F_WIRED));
+    octans_hid_info_t usb = h;
+    usb.pid = 0xD204;
+    wcscpy(usb.product, L"JamesDonkey RSR5S");
+    strcpy(usb.group_key, "rsr5s-cable");
+    const proto_entry_t *cable_row = first_matching_entry_two_pass(&usb);
+    ASSERT_TRUE(cable_row != NULL);
+    if (!cable_row) return;
+    ASSERT_EQ_INT(0xD204, octans_dec16(cable_row->pid, 2u));
+    ASSERT_EQ_INT(VAR_INDEP_VGN_KC2, cable_row->variant);
+    ASSERT_TRUE(cable_row->flags & PROTO_F_WIRED);
+    ASSERT_TRUE(!octans_proto_matches_iface(radio_row, &usb));
+    ASSERT_TRUE(!octans_proto_matches_iface(cable_row, &h));
+
+    /* Only the 64/64 vendor collection on MI_04 carries the launcher reports. */
+    octans_hid_info_t bad;
+#define RSR5S_REJECT(field, val) do { \
+    bad = h; bad.field = (val); ASSERT_TRUE(!octans_proto_matches_iface(radio_row, &bad)); \
+    bad = usb; bad.field = (val); ASSERT_TRUE(!octans_proto_matches_iface(cable_row, &bad)); } while (0)
+    RSR5S_REJECT(interface_num, 3);
+    RSR5S_REJECT(usage_page, 0xFF60);
+    RSR5S_REJECT(usage, 2);
+    RSR5S_REJECT(feature_len, 64);
+    RSR5S_REJECT(input_len, 33);
+    RSR5S_REJECT(output_len, 33);
+    RSR5S_REJECT(is_bluetooth, 1);
+    RSR5S_REJECT(is_system_exclusive, 1);
+#undef RSR5S_REJECT
+    /* The receiver's six other collections never reach the launcher protocol.
+     * Exclude generic VIA writes to the mouse FF60:0061 collection too. */
+    static const struct { int mi; uint16_t up, u, in, out; int excl; } siblings[] = {
+        {3, 0x008C, 0x0001, 33, 33, 0}, {2, 0xFF60, 0x0061, 33, 33, 0},
+        {1, 0x0001, 0x0006, 21, 0, 1},  {1, 0x000C, 0x0001, 3, 0, 0},
+        {1, 0x0001, 0x0006, 8, 2, 1},   {0, 0x0001, 0x0002, 8, 0, 1},
+    };
+    for (size_t i = 0; i < sizeof(siblings) / sizeof(siblings[0]); ++i) {
+        bad = h;
+        bad.interface_num = siblings[i].mi;
+        bad.usage_page = siblings[i].up;
+        bad.usage = siblings[i].u;
+        bad.input_len = siblings[i].in;
+        bad.output_len = siblings[i].out;
+        bad.is_system_exclusive = siblings[i].excl;
+        ASSERT_TRUE(!octans_proto_matches_iface(radio_row, &bad));
+        /* This is a known mouse. Its FF60 sibling is not a VIA keyboard. */
+        ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&bad));
+    }
+
+    octans_proto_reading_t radio, cable, idle;
+    octans_proto_init_reading_from_entry(radio_row, &h, &radio);
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE, radio.kind);
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, radio.conn);
+    ASSERT_EQ_INT(0, wcscmp(radio.brand, L"JamesDonkey"));
+    ASSERT_EQ_INT(0, wcscmp(radio.name, L"JamesDonkey RSR5S"));
+    octans_proto_init_reading_from_entry(cable_row, &usb, &cable);
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE, cable.kind);
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, cable.conn);
+    ASSERT_EQ_INT(0, wcscmp(cable.name, radio.name));
+
+    /* 2.4G: [B5 03] reports one online slot, then [B3 06] returns 0x37 = 55%. */
+    uint8_t link[64] = {0xB6, 3, 1, 0x01, 0x41, 0x01, 0xD2, 1};
+    uint8_t base[64] = {0xB4, 6, [17] = 5, [20] = 0x37, [50] = 4, [51] = 5};
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_link(link, 64, &radio));
+    ASSERT_TRUE(radio.link_online && !radio.asleep && !radio.valid);
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_battery(base, 64, &radio));
+    ASSERT_EQ_INT(55, radio.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, radio.power_state);
+
+    /* USB cable: [B5 02] returns version 4 and 362D:D204, then [B3 06] returns 0xA5. */
+    uint8_t ident[64] = {0xB6, 2, 4, 0, 0x2D, 0x36, 0x04, 0xD2};
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_cable(ident, 64, &cable));
+    ASSERT_TRUE(!cable.valid && !cable.link_online && cable.battery_percent == -1);
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_cable(ident, 63, &cable));
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_cable(link, 64, &cable));
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_cable(base, 64, &cable));
+    for (int i = 4; i < 8; ++i) {
+        ident[i] ^= 1;
+        ASSERT_TRUE(!octans_proto_parse_vgn_kc2_cable(ident, 64, &cable));
+        ident[i] ^= 1;
+    }
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_link(ident, 64, &cable));
+    ASSERT_TRUE(!octans_proto_parse_vgn_kc2_battery(ident, 64, &cable));
+    base[20] = 0xA5;
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_battery(base, 64, &cable));
+    ASSERT_EQ_INT(37, cable.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, cable.power_state);
+
+    /* Plugging the cable takes the receiver slot offline (state 0) while the USB
+     * PID answers. One card through the hand-off and back, in both bus orders. */
+    octans_proto_init_reading_from_entry(radio_row, &h, &idle);
+    link[7] = 0;
+    ASSERT_TRUE(octans_proto_parse_vgn_kc2_link(link, 64, &idle));
+    ASSERT_TRUE(idle.asleep && !idle.link_online && !idle.valid);
+    for (int order = 0; order < 2; ++order) {
+        octans_merge_state_t m = {0};
+        octans_device_view_t v[2];
+        octans_proto_reading_t pair[2];
+        octans_merge_apply(&m, &radio, 1, 1000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, v[0].conn);
+        ASSERT_EQ_INT(55, v[0].battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, v[0].power_state);
+        pair[order] = idle;
+        pair[1 - order] = cable;
+        octans_merge_apply(&m, pair, 2, 16000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(37, v[0].battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, v[0].power_state);
+        octans_merge_apply(&m, &radio, 1, 31000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, v[0].conn);
+        ASSERT_EQ_INT(55, v[0].battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, v[0].power_state);
+    }
+
+    /* Bluetooth: the BLE name is just "RSR5S", so no keyword used to mark it as a mouse. */
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE, octans_bt_infer_kind(L"RSR5S", 0u, 0, 0));
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE, octans_bt_infer_kind(L"JamesDonkey RSR5S", 0u, 0, 0));
+    ASSERT_EQ_INT(OCTANS_DEV_KEYBOARD, octans_bt_infer_kind(L"JamesDonkey RS2", 0u, 0, 0));
 }
 
 static void test_oyrein_pong_zero(void) {
@@ -15788,7 +16434,13 @@ static void test_round_20261224_fixes_and_adaptations(void) {
             ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
             mouse.is_bluetooth=0; mouse.feature_len=65;
             ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
-            mouse.feature_len=0; mouse.interface_num=4;
+            mouse.feature_len=0; mouse.output_len=33;
+            ASSERT_EQ_INT(VAR_INDEP_VGN_LDMS,first_matching_variant_info(&mouse));
+            mouse.output_len=32;
+            ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
+            mouse.output_len=64; mouse.input_len=33;
+            ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
+            mouse.output_len=33; mouse.input_len=64; mouse.interface_num=4;
             ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
             mouse.interface_num=1; wcscpy(mouse.path,L"hid#pid&mi_01&col02#test");
             ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
@@ -16056,10 +16708,51 @@ static void test_round_20261225_driver_adaptations(void) {
     }
 }
 
+static void test_rose_budsfeel(void) {
+    static const wchar_t service[] =
+        L"BTHENUM\\{0CF12D31-FAC3-4553-BD80-D6832E7B3931}_VID&000105D6_PID&000A\\A&3&001122334455_C00000000";
+    char mac[16];
+    ASSERT_TRUE(octans_rose_service(service));
+    ASSERT_TRUE(octans_bt_extract_mac(service, mac) && !strcmp(mac,"001122334455"));
+    ASSERT_TRUE(!octans_rose_service(L"BTHENUM\\{0CF12D31-FAC3-4553-BD80-D6832E7B3931}_VID&000105D6_PID&000B\\A"));
+    ASSERT_TRUE(!octans_rose_service(L"BTHENUM\\{00001101-0000-1000-8000-00805F9B34FB}_VID&000105D6_PID&000A\\A"));
+    /* Real single-bud reply with acknowledgement, extra field and no case. */
+    uint8_t live[] = {0xdd,0,1,0xfe,0xdc,0xaa, 0xdd,0,4,12,100,0,255,2,7,0,0x59,0xaa};
+    octans_rose_levels_t v;
+    for (size_t n = 0; n < sizeof(live); ++n) ASSERT_TRUE(!octans_rose_decode(live, n, &v));
+    ASSERT_TRUE(octans_rose_decode(live, sizeof(live), &v));
+    ASSERT_TRUE(v.level == 100 && v.left == 100 && v.right == -1 && v.box == -1);
+    live[10] = 99;
+    ASSERT_TRUE(!octans_rose_decode(live, sizeof(live), &v));
+    live[16]--;
+    ASSERT_TRUE(octans_rose_decode(live, sizeof(live), &v) && v.level == 99);
+    /* Second capture when Windows HFP reported 90%. */
+    live[10] = 98;
+    live[16] = 0x57;
+    ASSERT_TRUE(octans_rose_decode(live, sizeof(live), &v) && v.level == 98 && v.right == -1);
+    live[17] = 0;
+    ASSERT_TRUE(!octans_rose_decode(live, sizeof(live), &v));
+    uint8_t frame[] = {0xdd,0,4,12,0,0,0,0,0xaa};
+    const int cases[][5] = {
+        {95,76,4,76,4}, {3,88,100,3,100}, {127,33,0,33,-1}, {0,0x85,255,5,-1},
+        {100,100,0xe4,100,100}, {0,0,100,-1,-1}, {0xff,127,0,-1,-1},
+        {101,60,22,-1,-1}, {70,112,80,-1,-1}, {22,44,120,-1,-1}
+    };
+    for (size_t i = 0; i < ARRAYSIZE(cases); ++i) {
+        for (int j = 0; j < 3; ++j) frame[4+j] = (uint8_t)cases[i][j];
+        frame[7] = (uint8_t)(0xdd + 4 + 12 + frame[4] + frame[5] + frame[6]);
+        int ok = octans_rose_decode(frame, sizeof(frame), &v);
+        ASSERT_TRUE(ok == (cases[i][3] >= 0));
+        if (ok) ASSERT_TRUE(v.level == cases[i][3] && v.box == cases[i][4]);
+    }
+}
+
 int main(void) {
+    test_rose_budsfeel();
     test_rapoo_nordic_routes();
     test_autostart_xml();
     test_isolated_receivers();
+    test_jamesdonkey_rsr5s();
     test_power_pause_and_receiver_policy();
     test_vgn_v4();
     test_capture_targets();
@@ -16112,6 +16805,7 @@ int main(void) {
     test_v1210_bt_live_and_kind();
     test_v1211_rog_omni_and_harpe_ace_mini();
     test_v1212_bt_hfp_ikf_kzzi_jd();
+    test_zd_ultimate_wired();
     test_v1213_valkyrie_eweadn_rapoo();
     test_issue126_rapoo_vt3_v2();
     test_v1214_rapoo_gen1_ba_and_vgn_n75();
@@ -16179,15 +16873,19 @@ int main(void) {
     test_misiom_m720_and_atk_a9pro();
     test_monka_mk6075pro_24g();
     test_ilovbee_b98_24g();
+    test_mchose_g98v2_24g();
     test_eweadn_smart875();
     test_poll_interval_config();
     test_independent_polling();
     test_write_wake_receiver_quiet();
     test_keyboard_activity_window();
+    test_idle_keyboard_receivers();
     test_leadjoy_xeno_pro();
     test_aula_l5_receiver();
     test_xiberia_f016();
     test_receiver_interfaces_212_217_222_223();
+    test_razer_blackwidow_v3_mini_hyperspeed();
+    test_razer_viper_ultimate_dock();
     test_darmoshark_ff30();
     test_rainy75_bus_merge();
     test_oyrein_pong_zero();

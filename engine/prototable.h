@@ -276,7 +276,9 @@ typedef enum octans_proto_variant {
     VAR_INDEP_SHINETEK_AA55CC33,
     VAR_INDEP_AULA_NEOS75,
     VAR_INDEP_ROG_CETRA_OW,
-    VAR_INDEP_LENOVO_M600
+    VAR_INDEP_LENOVO_M600,
+    VAR_INDEP_ZD_ULTIMATE,
+    VAR_RAZER_NARI_ULTIMATE
 } octans_proto_variant_t;
 
 enum {
@@ -374,6 +376,9 @@ extern const size_t g_protocols_count;
 /** Compile-time protocol lookup table covering Families 3..15 (Families 1/2/16 + XInput have dedicated scanners). */
 const proto_entry_t g_protocols[] = {
     /* ---- Family 3: Razer Headsets (exact PIDs first) & 90-byte Mice/Keyboards ---- */
+    OCTANS_PROTO("Razer", "Razer Nari Ultimate", 0x1532, 0x051A, 0xFF00, 0x0001, 5,
+     OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER_NARI_ULTIMATE,
+     TX_FEATURE, 0xFF, 64, 0xFF, CURVE_NONE, PROTO_F_FORCE_NAME),
     OCTANS_PROTO("Razer", "Razer BlackShark V2 Pro 2020", 0x1532, 0x0528, 0xFF00, 0x0001, -1,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER_BSV2_2020,
      TX_FEATURE, 0xFF, 64, 0xFF, CURVE_NONE, PROTO_F_NONE),
@@ -417,6 +422,11 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Razer", "Razer Kraken Kitty V3 Pro", 0x1532, 0x0587, 0xFF14, 0x0001, 5,
      OCTANS_DEV_HEADSET, OCTANS_CONN_WIRED, FAM_RAZER90, VAR_RAZER_KITTY_V3,
      TX_OUTPUT_INTR, 0x02, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME | PROTO_F_WIRED),
+    /* Synapse 4 product 600 (DualLink keyboard), HyperSpeed receiver 0x0271. The 90-byte
+     * commands live on the Feature-only consumer collection of MI_03, not on MI_02 0001:0006. */
+    OCTANS_PROTO("Razer", "Razer BlackWidow V3 Mini HyperSpeed", 0x1532, 0x0271, 0x000C, 0x0001, 3,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER90_KB_WIRELESS,
+     TX_FEATURE, 0x00, 91, 0x02, CURVE_NONE, PROTO_F_RETRY2 | PROTO_F_FORCE_NAME),
     /* DeathAdder V3 Pro: 0x00B6 is the cabled mouse, 0x00B7 its 2.4G receiver. Exact rows
      * keep the receiver (which also enumerates keyboard/consumer collections) away from the
      * generic wildcard probe below. */
@@ -2315,12 +2325,26 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("MCHOSE", "MCHOSE BY Keyboard", 0x3837, 0xFFFF, 0xFF04, 0x0000, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
      TX_OUTPUT_INTR, 0x13, 20, 0x4A, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* G87: keep the old FF04 route for receivers without the event interface. */
+    OCTANS_PROTO("MCHOSE", "MCHOSE Wireless Keyboard", 0x41E4, 0x2001, 0xFF02, 0x0002, 1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
+     TX_LISTEN, 0x13, 20, 0x13, CURVE_NONE, PROTO_F_PASSIVE_ONLY),
     OCTANS_PROTO("MCHOSE", "MCHOSE BY Keyboard", 0x41E4, 0x2001, 0xFF04, 0x0000, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
      TX_OUTPUT_INTR, 0x13, 20, 0x4A, CURVE_NONE, PROTO_F_DRAIN_FIRST),
     OCTANS_PROTO("MCHOSE", "MCHOSE BY Keyboard", 0x41E4, 0x2201, 0xFF00, 0x0000, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
      TX_OUTPUT_INTR, 0x13, 20, 0x4A, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* MCHOSE G98 V2 / UT98 2.4G receiver (41E4:2004, SINOWEALTH
+     * "MCHOSE 2.4G Wireless"): the MI_01 FF02:0002 collection pushes the
+     * same 13 0A BY battery/online events as the B98 (incl. the bogus
+     * plug-in 50% frame). The receiver PID is shared, so the row is bound
+     * exclusively to that collection (see octans_proto_is_mchose_g98v2_receiver)
+     * and the exact model name comes from the official read-only 13 05
+     * model query on the first poll; steady state is zero-write listening. */
+    OCTANS_PROTO("MCHOSE", "MCHOSE 2.4G Wireless", 0x41E4, 0x2004, 0xFF02, 0x0002, 1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
+     TX_LISTEN, 0x13, 20, 0x13, CURVE_NONE, PROTO_F_PASSIVE_ONLY),
     OCTANS_PROTO("MCHOSE", "MCHOSE BY Keyboard", 0x3554, 0xFA09, 0xFF04, 0x0000, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,
      TX_OUTPUT_INTR, 0x13, 20, 0x4A, CURVE_NONE, PROTO_F_DRAIN_FIRST),
@@ -2446,6 +2470,15 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("JD Jingzao", "JZ M5", 0x362D, 0xD107, 0xFFC1, 0x0001, 1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_KC2,
      TX_OUTPUT_INTR, 0xB5, 64, 0xB6, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    /* JamesDonkey RSR5S: same launcher wire format on MI_04 / 0xFFC1 of the Ultra-Link 8K receiver
+     * (362D:D028) and of the USB cable (362D:D204). The cable is not a receiver: it is asked for
+     * its own identity [B5 02] instead of the slot table [B5 03], then the same [B3 06] base info. */
+    OCTANS_PROTO("JamesDonkey", "JamesDonkey RSR5S", 0x362D, 0xD028, 0xFFC1, 0x0001, 4,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_KC2,
+     TX_OUTPUT_INTR, 0xB5, 64, 0xB6, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    OCTANS_PROTO("JamesDonkey", "JamesDonkey RSR5S", 0x362D, 0xD204, 0xFFC1, 0x0001, 4,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_VGN_KC2,
+     TX_OUTPUT_INTR, 0xB5, 64, 0xB6, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_WIRED | PROTO_F_FORCE_NAME),
     OCTANS_PROTO("VGN", "VGN Falcon 3 Extreme+", 0x391D, 0x1A29, 0xFFA0, 0x0002, 0,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_LDMS,
      TX_OUTPUT_INTR, 0xA0, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
@@ -2732,6 +2765,10 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("8BitDo", "8BitDo Wireless Controller", 0x2DC8, 0xFFFF, 0x0001, 0x0005, -1,
      OCTANS_DEV_GAMEPAD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_8BITDO,
      TX_LISTEN, 0x01, 64, 0x01, CURVE_NONE, PROTO_F_PASSIVE_ONLY),
+    /* ZD Game Zone 1.2.9 only opens the wired controller (#139), not the 2204 dongle. */
+    OCTANS_PROTO("ZD", "ZD Ultimate Legend", 0x413D, 0x2104, 0xFF7A, 0x0001, 2,
+     OCTANS_DEV_GAMEPAD, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_ZD_ULTIMATE,
+     TX_OUTPUT_INTR, 0x00, 65, 0x30, CURVE_NONE, PROTO_F_WIRED | PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
     OCTANS_PROTO("Nintendo", "Switch Pro Controller", 0x057E, 0x2009, 0x0001, 0x0005, -1,
      OCTANS_DEV_GAMEPAD, OCTANS_CONN_BLUETOOTH, FAM_INDEP, VAR_INDEP_SWITCH_PRO,
      TX_LISTEN, 0x30, 64, 0x30, CURVE_NONE, PROTO_F_PASSIVE_ONLY),
