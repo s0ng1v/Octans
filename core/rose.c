@@ -34,7 +34,11 @@ int octans_rose_decode(const uint8_t *bytes, size_t count, octans_rose_levels_t 
             }
             uint8_t sum = 0;
             for (size_t k = 0; k < j; ++k) sum += p[k];
-            if (sum != p[j]) break;
+            if (sum != p[j]) {
+                /* A TLV can start with AA just like the frame terminator. */
+                if (!p[j]) break;
+                continue;
+            }
             int8_t l = percent(p[4]), r = percent(p[5]), b = percent(p[6]);
             if (l > 100 || r > 100 || b > 100 || (l < 0 && r < 0)) break;
             *levels = (octans_rose_levels_t){l, r, b, l < 0 || (r >= 0 && r < l) ? r : l};

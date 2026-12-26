@@ -34,6 +34,7 @@ static int mouse, first, second, cached, paused, partial, topology_changed, enum
 static size_t present = ARRAYSIZE(devices);
 static int g435_level;
 static int by_query, by_writes, by_reply;
+static uint8_t by_event, by_value, by_flags;
 static int rose_online, rose_success, rose_queries;
 static octans_engine_t *invalidate;
 static char keyboard_id[64];
@@ -322,10 +323,14 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
     if (by_query) {
-        if (!by_reply) return 0;
+        if (!by_reply && !by_event) return 0;
         CHECK(cap>=20 && ms<=500);
         uint8_t msg[20]={19,(uint8_t)by_reply,1,0,2,94};
         if (by_reply==5) { msg[4]=6; msg[5]=10; msg[10]=24; }
+        if (!by_reply) {
+            msg[1]=10; msg[4]=4; msg[5]=by_event; msg[6]=by_value; msg[7]=by_flags;
+            by_event=0;
+        }
         for (int j=0;j<19;++j) msg[19]+=msg[j];
         memcpy(b,msg,20);
         by_reply=0;
@@ -1442,6 +1447,59 @@ static void test_cx_missing_identity(void) {
     replay=0;
 }
 
+static void test_mchose_silent_keyboard(int g98) {
+    devices[0]=(octans_hid_info_t){
+        .vid=0x41E4,.pid=g98 ? 0x2004 : 0x2001,.version=0x0114,
+        .interface_num=1,.usage_page=0xFF02,.usage=2,.input_len=20,.output_len=20,
+        .group_key="by",.path=L"hid#dev#one&0001#x",
+        .manufacturer=L"SINOWEALTH",.product=L"MCHOSE 2.4G Wireless"};
+    replay=present=1;
+    opens=closes=by_writes=by_reply=0;
+    by_query=g98 ? 1 : 2;
+    octans_engine_t *eng=octans_engine_create(NULL);
+    octans_device_view_t v;
+    const uint64_t old=GetTickCount64()-OCTANS_ASLEEP_KEEP_MS-1000;
+    merge_time=old;
+    by_event=g98 ? 0 : 5; by_value=94; by_flags=0;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==94 &&
+          v.updated_ms==old && !v.query_selectable);
+    merge_time=0;
+    for (int i=0;i<3;++i) {
+        CHECK(!octans_engine_poll_background(eng,i!=0));
+        /* An immediate non-forced tick may be deferred by the scheduler. */
+        CHECK(octans_engine_get_devices(eng,&v,1)==1 && (!i || v.cached_reading) &&
+              v.battery_percent==94 && v.updated_ms==old && v.power_state==OCTANS_PWR_DISCHARGING);
+    }
+    /* An expired sleep is not shown. An online-only event can still restore it. */
+    merge_time=old;
+    by_event=2; by_value=0;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.power_state==OCTANS_PWR_SLEEPING);
+    merge_time=0;
+    CHECK(!octans_engine_poll_background(eng,1) && !octans_engine_get_devices(eng,&v,1));
+    by_event=2; by_value=1;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==94 &&
+          v.power_state==OCTANS_PWR_DISCHARGING);
+    merge_time=old;
+    by_event=5; by_value=95; by_flags=16;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.power_state==OCTANS_PWR_CHARGING);
+    merge_time=0;
+    CHECK(!octans_engine_poll_background(eng,1) && !octans_engine_get_devices(eng,&v,1));
+    by_event=5; by_flags=0;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==95);
+    CHECK(by_writes==(g98 ? 2 : 0));
+    CHECK(!octans_engine_poll(eng,1) && by_writes==(g98 ? 3 : 0));
+    present=0;
+    CHECK(!octans_engine_poll_background(eng,1) && !octans_engine_get_devices(eng,&v,1));
+    CHECK(opens && opens==closes);
+    octans_engine_destroy(eng);
+    by_query=replay=0;
+}
+
 static void test_gt98(void) {
     octans_hid_info_t h[3] = {
         {.vid=0x3554,.pid=0xFA09,.interface_num=1,.usage_page=0xFF02,.usage=2,
@@ -2199,6 +2257,8 @@ int main(void) {
     test_shared_receivers();
     test_vendor_identity();
     test_cx_missing_identity();
+    test_mchose_silent_keyboard(0);
+    test_mchose_silent_keyboard(1);
     test_gt98();
     test_round_20261225_scan(ini);
     octans_hid_set_stop_event(NULL);

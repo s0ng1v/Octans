@@ -16719,6 +16719,12 @@ static void test_rose_budsfeel(void) {
     /* Real single-bud reply with acknowledgement, extra field and no case. */
     uint8_t live[] = {0xdd,0,1,0xfe,0xdc,0xaa, 0xdd,0,4,12,100,0,255,2,7,0,0x59,0xaa};
     octans_rose_levels_t v;
+    uint8_t ext[] = {0xdd,0,4,12,100,0,255,2,0xaa,0,0,0xaa};
+    for (size_t i = 0; i < 10; ++i) ext[10] += ext[i];
+    ASSERT_TRUE(octans_rose_decode(ext, sizeof(ext), &v) && v.level == 100);
+    ASSERT_TRUE(!octans_rose_decode(ext, sizeof(ext) - 1, &v));
+    ext[10]++;
+    ASSERT_TRUE(!octans_rose_decode(ext, sizeof(ext), &v));
     for (size_t n = 0; n < sizeof(live); ++n) ASSERT_TRUE(!octans_rose_decode(live, n, &v));
     ASSERT_TRUE(octans_rose_decode(live, sizeof(live), &v));
     ASSERT_TRUE(v.level == 100 && v.left == 100 && v.right == -1 && v.box == -1);

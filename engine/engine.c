@@ -1574,19 +1574,26 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                     else
                         ok = octans_proto_poll_by_fa09(&g_protocols[p], info, &slot->dev,
                             &slot->latest, &slot->initialized, manual, listen_only,
-                            eng->keyboard_policy[i] == FA09_G98V2 && modes[i] != QUERY_PASSIVE);
+                            eng->keyboard_policy[i] == FA09_G98V2);
                     /* A silent keyboard must not keep an old charging indication indefinitely. */
                     if (ok && listen_only && slot->latest.cached_reading) {
+                        /* These receivers report changes, not heartbeats. Keep the
+                         * last discharge sample on the same live session, without
+                         * advancing its timestamp or extending charging/sleep. */
+                        const int keep_level =
+                            (eng->keyboard_policy[i] == FA09_G98V2 ||
+                             eng->keyboard_policy[i] == FA09_G87) &&
+                            slot->latest.power_state == OCTANS_PWR_DISCHARGING;
                         ok = 0;
                         for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
                             const octans_device_slot_t *s = &eng->merge.slots[k];
                             if (s->in_use && !strcmp(s->poll_group[0], info->group_key) &&
-                                poll_now_ms - s->view.updated_ms <= OCTANS_ASLEEP_KEEP_MS) {
+                                (keep_level || poll_now_ms - s->view.updated_ms <= OCTANS_ASLEEP_KEEP_MS)) {
                                 ok = 1;
                                 break;
                             }
                         }
-                        /* B98/G98 V2 wake with just an online event. Keep the
+                        /* B98/G87/G98 V2 wake with just an online event. Keep the
                          * sleeping sample private to this handle, never
                          * export stale polls. */
                         if (!ok && !(slot->latest.power_state == OCTANS_PWR_SLEEPING &&
