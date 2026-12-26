@@ -31,6 +31,7 @@ typedef struct octans_hid_info {
     wchar_t manufacturer[64];
     wchar_t product[64];
     wchar_t serial[64];
+    char bt_mac[16];         /**< Bluetooth address of the parent BTHENUM node, if available. */
     char group_key[64];      /**< Physical device grouping key (strips mi_XX/colXX). */
 } octans_hid_info_t;
 
@@ -59,6 +60,11 @@ int octans_usb_battery(const octans_hid_info_t *info);
 int octans_usb_interface_group(const wchar_t *path, char out[64]);
 
 int octans_hid_is_exclusive_usage(uint16_t usage_page, uint16_t usage);
+
+/** Stable per-controller polling key for classic-BT Switch Pro (057e:2009).
+ *  Address comes from the BTHENUM parent; path hash is the fallback. */
+void octans_hid_switch_pro_bt_key(const wchar_t *path, const char *mac,
+                                  char out[64]);
 
 /** Convert wide string to UTF-8 safely (always NUL-terminated). */
 void octans_wide_to_utf8(const wchar_t *src, char *dst, size_t dst_cap);

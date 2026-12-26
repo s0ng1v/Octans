@@ -6288,6 +6288,21 @@ int octans_proto_parse_leadjoy_xeno(const uint8_t *buf, size_t len, octans_proto
     return 1;
 }
 
+/* Nintendo Switch Pro Controller over Bluetooth, output report 0x01.
+ * Linux hid-nintendo.c joycon_set_report_mode(): subcommand 0x03, data 0x30.
+ * The adapter only accepts a 49-byte output report; the two rumble frames are
+ * the documented neutral pattern so the request does not start vibration. */
+void octans_proto_build_switch_pro_mode(uint8_t out49[49]) {
+    if (!out49) return;
+    memset(out49, 0, 49);
+    out49[0] = 0x01u; /* rumble + subcommand */
+    out49[1] = 0x00u; /* first subcommand in this session */
+    out49[2] = 0x00u; out49[3] = 0x01u; out49[4] = 0x40u; out49[5] = 0x40u;
+    out49[6] = 0x00u; out49[7] = 0x01u; out49[8] = 0x40u; out49[9] = 0x40u;
+    out49[10] = 0x03u; /* set input report mode */
+    out49[11] = 0x30u; /* standard full report mode */
+}
+
 int octans_proto_parse_indep(const uint8_t *buf,
                              size_t len,
                              octans_proto_variant_t var,
@@ -6433,12 +6448,26 @@ int octans_proto_parse_indep(const uint8_t *buf,
     }
 
     case VAR_INDEP_SWITCH_PRO: {
-        if (len < 3u || buf[0] != 0x30u) return 0;
+        /* Full report 0x30 is 49 bytes on the wire (report ID + 48 payload
+         * bytes). Report 0x3F is a reduced button report and has no battery.
+         * Linux hid-nintendo.c joycon_parse_battery_status():
+         * bat_con bit4 = charging, bits5..7 = level 0..4 (0=empty, 4=full),
+         * bit0 = host powered; level 5..7 is invalid, not 100%. */
+        if (!buf || !out || len < 49u || buf[0] != 0x30u) return 0;
         uint8_t hi = (buf[2] >> 4) & 0x0Fu;
-        int chg = (hi & 0x01u) != 0;
+        uint8_t chg = (hi & 0x01u) != 0;
         uint8_t step = (hi >> 1) & 0x07u;
-        out->battery_percent = (int8_t)(step * 25u > 100u ? 100u : step * 25u);
+        if (step > 4u) return 0;
+        /* While charging, the Pro Controller reports the top bucket (0x91:
+         * level 8 + charging) from the moment the cable is attached, even
+         * when the last unplugged report was e.g. 0x71. Do not present that
+         * bucket as a measured 100%. Keep the charging state fresh, but mark
+         * the percentage unknown until a non-charging report confirms a level. */
+        out->battery_percent = (chg && step == 4u) ? -1 : (int8_t)(step * 25u);
         out->is_estimated = 1;
+        /* Keep the top level as an estimated discharging reading when the
+         * charging bit is clear. The host-powered bit is not a separate
+         * full-charge indication; a charging top level stays unknown above. */
         out->power_state = chg ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
         out->valid = 1;
         return 1;
@@ -7301,6 +7330,19 @@ static int is_ss_exact_audio_pid(uint16_t pid) {
     }
 }
 
+/* 057E:2009 over Bluetooth only. The wired Pro Controller shares VID/PID but
+ * exposes generic-desktop usage 0x04; Bluetooth is the observed 0x0001:0x0005
+ * collection with the 362-byte input/49-byte output descriptor. Keep the
+ * unchanged Joy-Con 2006/2007 rows on their original matching path. */
+int octans_switch_pro_bt_target(const octans_hid_info_t *info) {
+    if (!info || info->vid != 0x057Eu || info->pid != 0x2009u) return 0;
+    if (!info->is_bluetooth || info->is_system_exclusive || info->open_error) return 0;
+    if (info->interface_num != -1 || info->usage_page != 0x0001u || info->usage != 0x0005u) return 0;
+    if (info->input_len != 362u || info->output_len != 49u || info->feature_len != 0u) return 0;
+    return _wcsicmp(info->manufacturer, L"Nintendo") == 0 &&
+           _wcsicmp(info->product, L"Wireless Gamepad") == 0;
+}
+
 int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info) {
     if (!e || !info) return 0;
     uint16_t vid = octans_dec16(e->vid, 1u);
@@ -7924,6 +7966,8 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
          info->usage != 0x0000u || info->input_len != 64u)) {
         return 0;
     }
+    if (e->variant == VAR_INDEP_SWITCH_PRO && vid == 0x057Eu && pid == 0x2009u)
+        return octans_switch_pro_bt_target(info);
     if (e->interface_num >= 0 && e->interface_num != info->interface_num) return 0;
     return 1;
 }
@@ -8215,6 +8259,9 @@ static void init_reading_from_entry(const proto_entry_t *e,
     r->conn = (e->flags & PROTO_F_WIRED) ? OCTANS_CONN_WIRED
             : (info->is_bluetooth ? OCTANS_CONN_BLUETOOTH : e->conn);
     r->merge_by_stable_id = (e->variant == VAR_INDEP_EWEADN_S9 ||
+                            (e->variant == VAR_INDEP_SWITCH_PRO &&
+                             info->vid == 0x057Eu && info->pid == 0x2009u &&
+                             info->is_bluetooth && info->group_key[0]) ||
                             octans_atk_shared_receiver(info, e) ||
                             ((e->variant == VAR_ATK_COMPX_8K || e->variant == VAR_ATK_PHANTOM_8K) &&
                              !(e->flags & PROTO_F_WIRED))) &&
@@ -8223,6 +8270,11 @@ static void init_reading_from_entry(const proto_entry_t *e,
      * 4131:830A MI_03 disappear while only the 4131:8008 R20 receiver stays online.
      * Drop the card on a missed poll instead of retaining a stale percentage. */
     if (e->variant == VAR_INDEP_LEADJOY_XENO) r->drop_when_missing = 1;
+    /* The Switch Pro Bluetooth interface disappears when the controller is
+     * switched off/asleep; don't keep a 5-minute stale card from the last
+     * 0x30 frame. The protocol itself has no sleep/offline bit. */
+    if (e->variant == VAR_INDEP_SWITCH_PRO && info->vid == 0x057Eu && info->pid == 0x2009u)
+        r->drop_when_missing = 1;
     copy_ascii_to_wide(r->brand, 32, e->brand);
     if (e->variant == VAR_ROG_OMNI_RX || e->variant == VAR_ROG_OMNI_KB) {
         copy_ascii_to_wide(r->name, 64, e->name);
@@ -8700,6 +8752,62 @@ int octans_razer_query_peer(const octans_hid_info_t *info, octans_proto_reading_
     return run_razer90_live(VAR_RAZER90_MOUSE, 0, info, peer) && peer->valid;
 }
 
+/* Nintendo Switch Pro (Bluetooth) output handshake.
+ * A newly connected controller may stay in a reduced input mode, so request
+ * the full 0x30 input report after the passive read-only listen produced no
+ * battery frame. Keep the existing safety boundary: one WriteFile to the
+ * output collection, only for this exact target, at most one attempt per
+ * 15 s, and never while the worker/sleep pause event is signalled. Set
+ * OCTANS_SWITCH_PRO_HANDSHAKE=0 to disable this write path.
+ * See Linux hid-nintendo.c joycon_set_report_mode() for the 0x01/0x03/0x30
+ * request. */
+int octans_switch_pro_handshake_enabled(void) {
+    const char *opt = getenv("OCTANS_SWITCH_PRO_HANDSHAKE");
+    return !(opt && strcmp(opt, "0") == 0);
+}
+
+static int switch_pro_handshake_ready(void) {
+    if (!octans_switch_pro_handshake_enabled()) return 0;
+    static ULONGLONG next_attempt_ms;
+    ULONGLONG now = GetTickCount64();
+    if (next_attempt_ms && now < next_attempt_ms) return 0;
+    next_attempt_ms = now + 15000u;
+    return 1;
+}
+
+static int run_switch_pro_bt_handshake(const octans_hid_info_t *info,
+                                       octans_proto_reading_t *out) {
+    if (!octans_switch_pro_bt_target(info) || !switch_pro_handshake_ready() ||
+        octans_hid_paused()) return 0;
+    octans_hid_dev_t dev;
+    if (octans_hid_open(info->path, 1, 1, &dev) < 0) {
+        octans_hid_close(&dev);
+        return 0;
+    }
+    int ok = 0;
+    if (!octans_hid_paused() && dev.can_read && dev.can_write && dev.input_len == 362u &&
+        dev.output_len == 49u && dev.feature_len == 0u) {
+        uint8_t req[49];
+        octans_proto_build_switch_pro_mode(req);
+        if (octans_hid_write_output_intr_only(&dev, req, sizeof(req)) == 0) {
+            ULONGLONG deadline = GetTickCount64() + 600u;
+            while (GetTickCount64() < deadline) {
+                if (octans_hid_paused()) break;
+                uint8_t buf[512];
+                int n = octans_hid_read_input(&dev, buf, sizeof(buf), 80u);
+                if (n < 0) break;
+                if (n == 0) continue;
+                if (octans_proto_parse_indep(buf, (size_t)n, VAR_INDEP_SWITCH_PRO, out)) {
+                    ok = 1;
+                    break;
+                }
+            }
+        }
+    }
+    octans_hid_close(&dev);
+    return ok;
+}
+
 static int run_passive_listen_live(const proto_entry_t *e,
                                    const octans_hid_info_t *info,
                                    uint32_t listen_ms,
@@ -8808,6 +8916,9 @@ static int run_passive_listen_live(const proto_entry_t *e,
     }
 
     octans_hid_close(&dev);
+    if (!ok && e->family == FAM_INDEP && e->variant == VAR_INDEP_SWITCH_PRO) {
+        ok = run_switch_pro_bt_handshake(info, out);
+    }
     return ok;
 }
 

@@ -431,6 +431,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
                              size_t len,
                              octans_proto_variant_t var,
                              octans_proto_reading_t *out);
+int octans_switch_pro_bt_target(const octans_hid_info_t *info);
+int octans_switch_pro_handshake_enabled(void);
+void octans_proto_build_switch_pro_mode(uint8_t out49[49]);
 
 /* ---- Exact-receiver vendor status readers (pure, hardware-independent) ---- */
 

@@ -16056,6 +16056,309 @@ static void test_round_20261225_driver_adaptations(void) {
     }
 }
 
+static void test_switch_pro_bt_scan_safety(void) {
+    octans_hid_info_t h = {0};
+    h.vid = 0x057E;
+    h.pid = 0x2009;
+    h.usage_page = 0x0001;
+    h.usage = 0x0005;
+    h.interface_num = -1;
+    h.input_len = 362;
+    h.output_len = 49;
+    h.feature_len = 0;
+    h.is_bluetooth = 1;
+    strcpy(h.group_key, "bt_057e_2009");
+    wcscpy(h.manufacturer, L"Nintendo");
+    wcscpy(h.product, L"Wireless Gamepad");
+
+    const proto_entry_t *e = unique_protocol_entry(&h);
+    ASSERT_TRUE(e != NULL);
+    if (!e) return;
+    ASSERT_EQ_INT(VAR_INDEP_SWITCH_PRO, e->variant);
+    ASSERT_EQ_INT(TX_LISTEN, e->tx);
+
+    octans_proto_reading_t r;
+    memset(&r, 0, sizeof(r));
+    octans_proto_init_reading_from_entry(e, &h, &r);
+    ASSERT_EQ_INT(OCTANS_DEV_GAMEPAD, r.kind);
+    ASSERT_EQ_INT(OCTANS_CONN_BLUETOOTH, r.conn);
+    ASSERT_EQ_INT(1, r.drop_when_missing);
+    ASSERT_TRUE(wcscmp(r.name, L"Wireless Gamepad") == 0);
+    ASSERT_TRUE(wcscmp(r.brand, L"Nintendo") == 0);
+
+    /* Classic-BT HID paths from two controllers of this same model share
+     * their only stable prefix. The BTHENUM parent address must separate
+     * their polling groups, otherwise the first controller owns both. */
+    char key_a[64], key_b[64], hash_a[64], hash_a_again[64], hash_b[64];
+    octans_hid_switch_pro_bt_key(L"\\\\?\\HID#test_interface_A", "010203040506", key_a);
+    octans_hid_switch_pro_bt_key(L"\\\\?\\HID#test_interface_B", "0a0b0c0d0e0f", key_b);
+    ASSERT_TRUE(strcmp(key_a, key_b) != 0);
+    ASSERT_TRUE(strcmp(key_a, "swpro_bt:010203040506") == 0);
+    octans_hid_switch_pro_bt_key(L"\\\\?\\HID#test_interface_A", NULL, hash_a);
+    octans_hid_switch_pro_bt_key(L"\\\\?\\HID#test_interface_A", "", hash_a_again);
+    octans_hid_switch_pro_bt_key(L"\\\\?\\HID#test_interface_B", NULL, hash_b);
+    ASSERT_TRUE(strcmp(hash_a, hash_a_again) == 0); /* same path stays stable */
+    ASSERT_TRUE(strcmp(hash_a, hash_b) != 0);       /* different paths cannot collide */
+    ASSERT_TRUE(strncmp(hash_a, "swpro_bt:h", 10) == 0);
+
+    /* Static 49-byte buffer, not a captured device report. All bytes past
+     * report id 0x30 are zero (no vibration fields in the 0x30 input report). */
+    uint8_t frame[49];
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0x30;
+    frame[2] = 0x20; /* charging=0, step=1 -> 25% */
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    ASSERT_TRUE(r.valid == 1);
+    ASSERT_EQ_INT(25, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.is_estimated);
+
+    frame[2] = 0x50; /* charging=1, step=2 -> 50% */
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    ASSERT_EQ_INT(50, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    frame[2] = 0x81; /* charging=0, step=4, host powered -> 100%, still discharging */
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.is_estimated);
+
+    frame[2] = 0x91; /* plugged in: top charging bucket is not a measured 100% */
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.is_estimated);
+    ASSERT_EQ_INT(1, r.valid);
+
+    frame[2] = 0x01; /* valid 0x30 report with real empty step -> 0%, not unknown */
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    ASSERT_TRUE(r.valid == 1);
+    ASSERT_EQ_INT(0, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    frame[2] = 0x00; /* empty/discharging 0%; reserved bits zero */
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    ASSERT_EQ_INT(0, r.battery_percent);
+
+    frame[2] = 0xA0; /* step=5 must not map to 125%/100% */
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    frame[2] = 0xE0; /* step=7 */
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    frame[2] = 0x81;
+    frame[0] = 0x3F; /* button-only report is not battery evidence */
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    frame[0] = 0x21; /* vibration-only report */
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+    frame[0] = 0x30;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(frame, 48, VAR_INDEP_SWITCH_PRO, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(frame, 3, VAR_INDEP_SWITCH_PRO, &r));
+    memset(frame, 0, sizeof(frame)); /* zero-filled padding without a report id */
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &r));
+
+    uint8_t req[49];
+    memset(req, 0xAA, sizeof(req));
+    octans_proto_build_switch_pro_mode(req);
+    static const uint8_t want_req[12] = {
+        0x01, 0x00, 0x00, 0x01, 0x40, 0x40,
+        0x00, 0x01, 0x40, 0x40, 0x03, 0x30
+    };
+    ASSERT_TRUE(memcmp(req, want_req, sizeof(want_req)) == 0);
+    for (size_t i = sizeof(want_req); i < sizeof(req); ++i) ASSERT_EQ_INT(0, req[i]);
+
+    /* The active mode request is enabled by default and can be explicitly
+     * disabled with the documented environment switch. */
+    {
+        char saved[16];
+        const char *old = getenv("OCTANS_SWITCH_PRO_HANDSHAKE");
+        int had_old = old != NULL;
+        if (had_old) {
+            strncpy(saved, old, sizeof(saved) - 1);
+            saved[sizeof(saved) - 1] = '\0';
+        }
+        ASSERT_EQ_INT(0, _putenv_s("OCTANS_SWITCH_PRO_HANDSHAKE", ""));
+        ASSERT_EQ_INT(1, octans_switch_pro_handshake_enabled());
+        ASSERT_EQ_INT(0, _putenv_s("OCTANS_SWITCH_PRO_HANDSHAKE", "0"));
+        ASSERT_EQ_INT(0, octans_switch_pro_handshake_enabled());
+        ASSERT_EQ_INT(0, _putenv_s("OCTANS_SWITCH_PRO_HANDSHAKE", "1"));
+        ASSERT_EQ_INT(1, octans_switch_pro_handshake_enabled());
+        ASSERT_EQ_INT(0, _putenv_s("OCTANS_SWITCH_PRO_HANDSHAKE", had_old ? saved : ""));
+    }
+
+    /* Same VID/PID wired Pro Controller must stay outside the Bluetooth path. */
+    octans_hid_info_t bad = h;
+    bad.is_bluetooth = 0;
+    bad.usage = 0x0004;
+    bad.input_len = 64;
+    bad.output_len = 64;
+    wcscpy(bad.product, L"Pro Controller");
+    wcscpy(bad.manufacturer, L"Nintendo Co., Ltd.");
+    ASSERT_TRUE(octans_switch_pro_bt_target(&bad) == 0);
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+
+    bad = h; bad.is_bluetooth = 0;
+    ASSERT_TRUE(octans_switch_pro_bt_target(&bad) == 0);
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.usage = 0x0004;
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.interface_num = 0;
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.input_len = 361;
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.input_len = 363;
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.output_len = 48;
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.output_len = 50;
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.feature_len = 1;
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.open_error = ERROR_ACCESS_DENIED;
+    ASSERT_TRUE(octans_switch_pro_bt_target(&bad) == 0);
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.is_system_exclusive = 1;
+    ASSERT_TRUE(octans_switch_pro_bt_target(&bad) == 0);
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; bad.usage_page = 0xFF00;
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    /* Same ID with an older/other product or vendor string is not this model. */
+    bad = h; wcscpy(bad.product, L"Switch Pro Controller");
+    ASSERT_TRUE(octans_switch_pro_bt_target(&bad) == 0);
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; wcscpy(bad.product, L"Pro Controller");
+    ASSERT_TRUE(octans_switch_pro_bt_target(&bad) == 0);
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    bad = h; wcscpy(bad.manufacturer, L"Nintendo Co., Ltd.");
+    ASSERT_TRUE(octans_switch_pro_bt_target(&bad) == 0);
+    ASSERT_TRUE(unique_protocol_entry(&bad) == NULL);
+    /* Joy-Cons share the family/variant but not the target helper. */
+    bad = h; bad.pid = 0x2006;
+    ASSERT_TRUE(octans_switch_pro_bt_target(&bad) == 0);
+    bad = h; bad.pid = 0x2007;
+    ASSERT_TRUE(octans_switch_pro_bt_target(&bad) == 0);
+
+    /* Display/cache: charging bit is preserved, and a missing sample after
+     * disconnect/sleep removes the wireless card rather than keeping stale %. */
+    octans_merge_state_t m;
+    octans_merge_init(&m);
+    octans_proto_reading_t live;
+    memset(&live, 0, sizeof(live));
+    octans_proto_init_reading_from_entry(e, &h, &live);
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0x30;
+    frame[2] = 0x50;
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &live));
+    octans_merge_apply(&m, &live, 1, 1000);
+    octans_device_view_t views[2];
+    memset(views, 0, sizeof(views));
+    ASSERT_EQ_INT(1, octans_merge_export(&m, views, 2));
+    ASSERT_EQ_INT(50, views[0].battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
+    ASSERT_EQ_INT(OCTANS_CONN_BLUETOOTH, views[0].conn);
+    ASSERT_EQ_INT(1, views[0].is_estimated);
+    ASSERT_EQ_INT(0, views[0].cached_reading);
+    ASSERT_TRUE(views[0].updated_ms == 1000);
+    octans_merge_apply(&m, NULL, 0, 16000);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, views, 2));
+
+    /* Two classic-BT readings with the same VID/PID/product but different
+     * parent identities must render as two independent cards. Both are
+     * synthetic, sanitized samples; no controller I/O is involved. */
+    octans_hid_info_t ha = h, hb = h;
+    strcpy(ha.group_key, key_a);
+    strcpy(hb.group_key, key_b);
+    octans_proto_reading_t ra, rb;
+    memset(&ra, 0, sizeof(ra));
+    memset(&rb, 0, sizeof(rb));
+    octans_proto_init_reading_from_entry(e, &ha, &ra);
+    octans_proto_init_reading_from_entry(e, &hb, &rb);
+    ASSERT_EQ_INT(1, ra.merge_by_stable_id);
+    ASSERT_EQ_INT(1, rb.merge_by_stable_id);
+    ASSERT_TRUE(strcmp(ra.stable_id, rb.stable_id) != 0);
+    ASSERT_EQ_INT(1, ra.drop_when_missing);
+    ASSERT_EQ_INT(1, rb.drop_when_missing);
+    octans_merge_state_t two;
+    octans_merge_init(&two);
+    octans_device_view_t vv[4];
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0x30;
+    frame[2] = 0x61; /* official: discharging, step 3 -> 75% */
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &ra));
+    frame[2] = 0x50; /* P50 via Nintendo profile: charging, step 2 -> 50% */
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &rb));
+    /* One polling batch is one complete scan. Applying two separate calls
+     * would make the second call a new scan that drops the first controller. */
+    octans_proto_reading_t pair[2] = {ra, rb};
+    octans_merge_apply(&two, pair, 2, 2000);
+    memset(vv, 0, sizeof(vv));
+    ASSERT_EQ_INT(2, octans_merge_export(&two, vv, 4));
+    int found_a = 0, found_b = 0;
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ_INT(OCTANS_CONN_BLUETOOTH, vv[i].conn);
+        ASSERT_TRUE(wcscmp(vv[i].name, L"Wireless Gamepad") == 0);
+        if (strcmp(vv[i].id, ra.stable_id) == 0) {
+            found_a = 1;
+            ASSERT_EQ_INT(75, vv[i].battery_percent);
+            ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, vv[i].power_state);
+        } else if (strcmp(vv[i].id, rb.stable_id) == 0) {
+            found_b = 1;
+            ASSERT_EQ_INT(50, vv[i].battery_percent);
+            ASSERT_EQ_INT(OCTANS_PWR_CHARGING, vv[i].power_state);
+        }
+    }
+    ASSERT_EQ_INT(1, found_a);
+    ASSERT_EQ_INT(1, found_b);
+
+    /* Official Pro Plugged In at 75%: 0x91 clears the old percentage rather
+     * than inventing 100%; P50's 50% stays untouched. Unplugging later at
+     * full level legitimately reports 100% estimated, not "full"/FULL. */
+    frame[2] = 0x91;
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &ra));
+    pair[0] = ra; pair[1] = rb;
+    octans_merge_apply(&two, pair, 2, 3000);
+    memset(vv, 0, sizeof(vv));
+    ASSERT_EQ_INT(2, octans_merge_export(&two, vv, 4));
+    found_a = 0; found_b = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (strcmp(vv[i].id, ra.stable_id) == 0) {
+            found_a = 1;
+            ASSERT_EQ_INT(-1, vv[i].battery_percent);
+            ASSERT_EQ_INT(OCTANS_PWR_CHARGING, vv[i].power_state);
+            ASSERT_EQ_INT(1, vv[i].is_estimated);
+            ASSERT_EQ_INT(0, vv[i].cached_reading);
+            ASSERT_TRUE(vv[i].updated_ms == 3000);
+        } else if (strcmp(vv[i].id, rb.stable_id) == 0) {
+            found_b = 1;
+            ASSERT_EQ_INT(50, vv[i].battery_percent);
+            /* P50 was polled in the same batch, so its own timestamp advances
+             * while its reading stays at 50%; no reading leaks across IDs. */
+            ASSERT_TRUE(vv[i].updated_ms == 3000);
+        }
+    }
+    ASSERT_EQ_INT(1, found_a);
+    ASSERT_EQ_INT(1, found_b);
+    frame[2] = 0x81; /* unplugged, confirmed top step -> estimated 100% discharging */
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_SWITCH_PRO, &ra));
+    pair[0] = ra; pair[1] = rb;
+    octans_merge_apply(&two, pair, 2, 4000);
+    memset(vv, 0, sizeof(vv));
+    ASSERT_EQ_INT(2, octans_merge_export(&two, vv, 4));
+    for (int i = 0; i < 2; ++i) if (strcmp(vv[i].id, ra.stable_id) == 0) {
+        ASSERT_EQ_INT(100, vv[i].battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, vv[i].power_state);
+    }
+
+    /* A complete tick with only P50 drops the disconnected official controller
+     * immediately; a later empty tick drops P50, so no stale paired cards return. */
+    octans_merge_apply(&two, &rb, 1, 5000);
+    memset(vv, 0, sizeof(vv));
+    ASSERT_EQ_INT(1, octans_merge_export(&two, vv, 4));
+    ASSERT_TRUE(strcmp(vv[0].id, rb.stable_id) == 0);
+    ASSERT_EQ_INT(0, vv[0].cached_reading);
+    octans_merge_apply(&two, NULL, 0, 6000);
+    ASSERT_EQ_INT(0, octans_merge_export(&two, vv, 4));
+}
+
 int main(void) {
     test_rapoo_nordic_routes();
     test_autostart_xml();
@@ -16218,6 +16521,7 @@ int main(void) {
     test_vxe_r1_wireless_wired_and_merge();
     test_round_20261224_fixes_and_adaptations();
     test_round_20261225_driver_adaptations();
+    test_switch_pro_bt_scan_safety();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

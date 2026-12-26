@@ -9,6 +9,7 @@
 
 #include "hid_enum.h"
 #include "hid_dev.h"
+#include "bluetooth.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -168,6 +169,34 @@ static uint32_t resolve_usb_parent_hash(DEVINST dev_inst, int *unique) {
         }
     }
     return 0u;
+}
+
+/* The HID interface path for a classic-Bluetooth gamepad has no address in
+ * its first two segments. Its BTHENUM parent does: ...&<MAC>_C00000000. */
+static int resolve_bluetooth_parent_mac(DEVINST dev_inst, char out_mac[16]) {
+    DEVINST parent = 0;
+    wchar_t id[256] = {0};
+    if (!out_mac) return 0;
+    out_mac[0] = '\0';
+    if (CM_Get_Parent(&parent, dev_inst, 0) != CR_SUCCESS || parent == 0 ||
+        CM_Get_Device_IDW(parent, id, (ULONG)ARRAYSIZE(id), 0) != CR_SUCCESS) return 0;
+    return octans_bt_extract_mac(id, out_mac);
+}
+
+/* A Switch Pro HID path's stable part is only the service/vid/pid prefix:
+ * two controllers paired over classic Bluetooth share it byte for byte.
+ * Use the controller address, with a path-derived fallback, so each physical
+ * controller keeps its own card and polling group. */
+void octans_hid_switch_pro_bt_key(const wchar_t *path, const char *mac,
+                                  char out[64]) {
+    if (mac && mac[0]) {
+        snprintf(out, 64, "swpro_bt:%s", mac);
+        return;
+    }
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (const wchar_t *p = path; p && *p; ++p)
+        hash = (hash ^ (uint64_t)*p) * UINT64_C(1099511628211);
+    snprintf(out, 64, "swpro_bt:h%016llx", (unsigned long long)hash);
 }
 
 static uint32_t fnv1a_bytes(const unsigned char *data, size_t len) {
@@ -388,6 +417,11 @@ static void probe_single_interface(const wchar_t *path, DEVINST dev_inst, octans
     }
 
     build_group_key(path, info->group_key, sizeof(info->group_key));
+    if (info->is_bluetooth) {
+        resolve_bluetooth_parent_mac(dev_inst, info->bt_mac);
+        if (info->vid == 0x057Eu && info->pid == 0x2009u)
+            octans_hid_switch_pro_bt_key(path, info->bt_mac, info->group_key);
+    }
     if (!info->is_bluetooth) {
         uint32_t usb_hash = resolve_usb_parent_hash(dev_inst, &info->unique_usb_id);
         if (usb_hash != 0u) {
