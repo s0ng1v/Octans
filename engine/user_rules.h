@@ -66,6 +66,9 @@ typedef struct octans_user_rule {
     int chg_eq;          /**< >= 0 to match exact byte, else test bitmask */
 } octans_user_rule_t;
 
+/** Report the template transport without enumerating devices. */
+int octans_user_rule_is_passive(const octans_user_rule_t *rule);
+
 /** Map built-in variant enum <-> short config template name (e.g. "compx_a"). */
 const char *octans_variant_to_template_name(octans_proto_variant_t v);
 octans_proto_variant_t octans_template_name_to_variant(const char *name);

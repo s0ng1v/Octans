@@ -79,6 +79,8 @@ static void print_usage(void) {
         "  octans-cli.exe discover                        Broad-scan unknown vendor HIDs\n"
         "  octans-cli.exe ble-scan [seconds]              Read Apple AirPods / Beats BLE levels\n"
         "  octans-cli.exe list --wait <seconds>           Wait for the first battery level\n"
+        "  octans-cli.exe list-rules [ini_path]           List valid rules without accessing devices\n"
+        "  octans-cli.exe reload-rules                    Ask the running tray to reload devices.ini\n"
         "  octans-cli.exe test-rule <ini_path>            Test external devices.ini rule file\n"
         "  octans-cli.exe --once [--json] [--debug]       Alias for `list`\n"
         "  octans-cli.exe --version                       Print version\n",
@@ -236,18 +238,7 @@ static int run_discover(int debug_mode) {
     return 0;
 }
 
-static int run_test_rule(const char *path_u8) {
-    wchar_t wpath[MAX_PATH];
-    MultiByteToWideChar(CP_UTF8, 0, path_u8, -1, wpath, MAX_PATH);
-    wpath[MAX_PATH - 1] = L'\0';
-
-    octans_user_rule_t rules[OCTANS_MAX_USER_RULES];
-    size_t rcount = octans_user_rules_load_file(wpath, rules, OCTANS_MAX_USER_RULES);
-    if (rcount == 0) {
-        fprintf(stderr, "No valid rules loaded from %s\n", path_u8);
-        return 1;
-    }
-
+static int run_test_rule(const octans_user_rule_t *rules, size_t rcount) {
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     size_t n = octans_hid_enumerate(ifaces, OCTANS_MAX_HID_IFACES);
     uint8_t policy[OCTANS_MAX_HID_IFACES];
@@ -446,21 +437,97 @@ done:
     return 0;
 }
 
-int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
-    if (argc == 4 && !strcmp(argv[1], "probe") && !strcmp(argv[2], "--listen")) {
-        if (!_stricmp(argv[3], "shine")) return listen_receiver(1);
-        if (!_stricmp(argv[3], "75v3")) return listen_receiver(0);
+static int run_rules(const wchar_t *path, int list_only) {
+    wchar_t default_path[MAX_PATH];
+    if (!path) {
+        const wchar_t suffix[] = L"\\Octans\\devices.ini";
+        DWORD n = GetEnvironmentVariableW(L"APPDATA", default_path, MAX_PATH);
+        if (!n || n > MAX_PATH - sizeof(suffix) / sizeof(*suffix)) {
+            fprintf(stderr, "Cannot determine the default rules path.\n");
+            return 1;
+        }
+        wcscat(default_path, suffix);
+        path = default_path;
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+            DWORD err = GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return 0;
+            fprintf(stderr, "Cannot access the default rules file.\n");
+            return 1;
+        }
+    }
+
+    /* CreateFileW also accepts device namespaces and reserved DOS names.
+     * Restrict offline listing to ordinary files. */
+    if (list_only) {
+        wchar_t full[MAX_PATH];
+        DWORD n = GetFullPathNameW(path, MAX_PATH, full, NULL);
+        if (!n || n >= MAX_PATH || (full[0] == L'\\' && full[1] == L'\\' &&
+            (full[2] == L'.' || full[2] == L'?') && full[3] == L'\\')) {
+            fprintf(stderr, "Invalid rules file path.\n");
+            return 1;
+        }
+    }
+    octans_user_rule_t rules[OCTANS_MAX_USER_RULES];
+    size_t count = octans_user_rules_load_file(path, rules, OCTANS_MAX_USER_RULES);
+    if (!count) {
+        fprintf(stderr, "Cannot read the file or no valid rules found.\n");
+        return 1;
+    }
+    if (!list_only) return run_test_rule(rules, count);
+    for (size_t i = 0; i < count; ++i) {
+        const octans_user_rule_t *r = &rules[i];
+        char name[256] = {0};
+        octans_wide_to_utf8(r->name, name, sizeof(name));
+        printf("%s\t%04X:%04X\t%d\t%04X:%04X\t%s\t%s\t%s\n",
+               r->section, r->vid, r->pid, r->interface_num, r->usage_page, r->usage,
+               r->is_auto ? "auto" : "manual",
+               octans_user_rule_is_passive(r) ? "passive" : "active", name);
+    }
+    return 0;
+}
+
+static int reload_rules(void) {
+    HWND tray = FindWindowW(L"OctansAppCtrlWnd", L"OctansCtrl");
+    UINT msg = RegisterWindowMessageW(L"OctansReloadRulesMsg");
+    if (!tray || !msg || !PostMessageW(tray, msg, 0, 0)) {
+        fprintf(stderr, "Could not notify the Octans tray. Rules will load on next start.\n");
+        return 1;
+    }
+    puts("Rule reload request sent to the Octans tray.");
+    return 0;
+}
+
+/* Use the CRT's Unicode entry point so paths never pass through the ANSI code page. */
+int wmain(int argc, wchar_t **argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    if (argc >= 2 && !wcscmp(argv[1], L"list-rules")) {
+        if (argc > 3 || (argc == 3 && argv[2][0] == L'-')) {
+            fprintf(stderr, "Usage: octans-cli.exe list-rules [ini_path]\n");
+            return 2;
+        }
+        return run_rules(argc == 3 ? argv[2] : NULL, 1);
+    }
+    if (argc >= 2 && !wcscmp(argv[1], L"reload-rules")) {
+        if (argc != 2) {
+            fprintf(stderr, "Usage: octans-cli.exe reload-rules\n");
+            return 2;
+        }
+        return reload_rules();
+    }
+    if (argc == 4 && !wcscmp(argv[1], L"probe") && !wcscmp(argv[2], L"--listen")) {
+        if (!_wcsicmp(argv[3], L"shine")) return listen_receiver(1);
+        if (!_wcsicmp(argv[3], L"75v3")) return listen_receiver(0);
         return 2;
     }
 
-    const char *cmd = NULL;
-    const char *rule_arg = NULL;
+    const wchar_t *cmd = NULL;
+    const wchar_t *rule_arg = NULL;
     int dump_caps = 0;
     int raw_dump = 0;
     int redact_ids = 0;
     int json_mode = 0;
-    const char *diag_brand = NULL;
-    const char *diag_model = NULL;
+    const wchar_t *diag_brand = NULL;
+    const wchar_t *diag_model = NULL;
     int diag_conn = 0;
     int debug_mode = 0;
     int ble_seconds = 8;
@@ -469,77 +536,81 @@ int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
     uint32_t interval_ms = 15000u;
 
     for (int i = 1; i < argc; ++i) {
-        const char *arg = argv[i];
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
+        const wchar_t *arg = argv[i];
+        if (wcscmp(arg, L"-h") == 0 || wcscmp(arg, L"--help") == 0) {
             print_usage();
             return 0;
-        } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--version") == 0) {
+        } else if (wcscmp(arg, L"-v") == 0 || wcscmp(arg, L"--version") == 0) {
             printf("Octans v%s\n", OCTANS_VERSION_STR);
             return 0;
-        } else if (strcmp(arg, "--once") == 0) {
-            cmd = "list";
-        } else if (strcmp(arg, "--dump") == 0) {
+        } else if (wcscmp(arg, L"--once") == 0) {
+            cmd = L"list";
+        } else if (wcscmp(arg, L"--dump") == 0) {
             dump_caps = 1;
-        } else if (strcmp(arg, "--raw") == 0) {
+        } else if (wcscmp(arg, L"--raw") == 0) {
             raw_dump = 1;
-        } else if (strcmp(arg, "--redact") == 0) {
+        } else if (wcscmp(arg, L"--redact") == 0) {
             redact_ids = 1;
-        } else if (strcmp(arg, "--json") == 0) {
+        } else if (wcscmp(arg, L"--json") == 0) {
             json_mode = 1;
-        } else if (strcmp(arg, "--debug") == 0) {
+        } else if (wcscmp(arg, L"--debug") == 0) {
             debug_mode = 1;
-        } else if (strcmp(arg, "--brand") == 0 && i + 1 < argc) {
+        } else if (wcscmp(arg, L"--brand") == 0 && i + 1 < argc) {
             diag_brand = argv[++i];
-        } else if (strcmp(arg, "--model") == 0 && i + 1 < argc) {
+        } else if (wcscmp(arg, L"--model") == 0 && i + 1 < argc) {
             diag_model = argv[++i];
-        } else if (strcmp(arg, "--conn") == 0 && i + 1 < argc) {
-            const char *c = argv[++i];
-            if (_stricmp(c, "24g") == 0 || _stricmp(c, "2.4g") == 0) diag_conn = 1;
-            else if (_stricmp(c, "bt") == 0 || _stricmp(c, "bluetooth") == 0) diag_conn = 2;
-            else if (_stricmp(c, "wired") == 0) diag_conn = 3;
-            else { fprintf(stderr, "Unknown connection: %s\n", c); return 2; }
-        } else if (strcmp(arg, "--interval") == 0 && i + 1 < argc) {
-            interval_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if (wcscmp(arg, L"--conn") == 0 && i + 1 < argc) {
+            const wchar_t *c = argv[++i];
+            if (_wcsicmp(c, L"24g") == 0 || _wcsicmp(c, L"2.4g") == 0) diag_conn = 1;
+            else if (_wcsicmp(c, L"bt") == 0 || _wcsicmp(c, L"bluetooth") == 0) diag_conn = 2;
+            else if (_wcsicmp(c, L"wired") == 0) diag_conn = 3;
+            else { fprintf(stderr, "Unknown connection: %ls\n", c); return 2; }
+        } else if (wcscmp(arg, L"--interval") == 0 && i + 1 < argc) {
+            interval_ms = (uint32_t)wcstoul(argv[++i], NULL, 10);
             if (interval_ms < 1000u) interval_ms = 1000u;
-        } else if (strcmp(arg, "--wait") == 0 && i + 1 < argc) {
-            int secs = atoi(argv[++i]);
+        } else if (wcscmp(arg, L"--wait") == 0 && i + 1 < argc) {
+            int secs = _wtoi(argv[++i]);
             if (secs < 1) secs = 1;
             if (secs > 120) secs = 120;
             list_wait_ms = secs * 1000;
         } else if (arg[0] != '-' && cmd == NULL) {
             cmd = arg;
-        } else if (arg[0] != '-' && cmd != NULL && strcmp(cmd, "test-rule") == 0 && rule_arg == NULL) {
+        } else if (arg[0] != '-' && cmd != NULL && wcscmp(cmd, L"test-rule") == 0 && rule_arg == NULL) {
             rule_arg = arg;
-        } else if (arg[0] != '-' && cmd != NULL && strcmp(cmd, "ble-scan") == 0 && !ble_seconds_set) {
-            ble_seconds = atoi(arg);
+        } else if (arg[0] != '-' && cmd != NULL && wcscmp(cmd, L"ble-scan") == 0 && !ble_seconds_set) {
+            ble_seconds = _wtoi(arg);
             ble_seconds_set = 1;
             if (ble_seconds < 2) ble_seconds = 2;
             if (ble_seconds > 120) ble_seconds = 120;
         } else {
-            fprintf(stderr, "Unknown argument: %s\n", arg);
+            fprintf(stderr, "Unknown argument: %ls\n", arg);
             print_usage();
             return 2;
         }
     }
 
-    if (!cmd) cmd = "list";
+    if (!cmd) cmd = L"list";
 
-    if (strcmp(cmd, "probe") == 0) {
+    if (!wcscmp(cmd, L"list-rules") || !wcscmp(cmd, L"reload-rules")) {
+        fprintf(stderr, "Rule commands do not accept global options.\n");
+        return 2;
+    }
+    if (wcscmp(cmd, L"probe") == 0) {
         octans_probe_opts_t opts = {dump_caps || !raw_dump, raw_dump, 1, redact_ids};
         return (octans_probe_run(&opts, stdout) == OCTANS_OK) ? 0 : 1;
     }
-    if (strcmp(cmd, "discover") == 0) {
+    if (wcscmp(cmd, L"discover") == 0) {
         return run_discover(debug_mode);
     }
-    if (strcmp(cmd, "ble-scan") == 0) {
+    if (wcscmp(cmd, L"ble-scan") == 0) {
         return run_ble_scan(ble_seconds);
     }
-    if (strcmp(cmd, "test-rule") == 0) {
+    if (wcscmp(cmd, L"test-rule") == 0) {
         if (!rule_arg) {
             fprintf(stderr, "Usage: octans-cli.exe test-rule <ini_path>\n");
             return 2;
         }
-        return run_test_rule(rule_arg);
+        return run_rules(rule_arg, 0);
     }
 
     octans_config_t cfg;
@@ -554,14 +625,11 @@ int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
         return 1;
     }
 
-    if (strcmp(cmd, "diag") == 0) {
-        wchar_t wbrand[96] = {0}, wmodel[128] = {0};
-        if (diag_brand) MultiByteToWideChar(CP_UTF8, 0, diag_brand, -1, wbrand, 96);
-        if (diag_model) MultiByteToWideChar(CP_UTF8, 0, diag_model, -1, wmodel, 128);
+    if (wcscmp(cmd, L"diag") == 0) {
         octans_diag_opts_t opts;
         memset(&opts, 0, sizeof(opts));
-        opts.brand_hint = wbrand;
-        opts.model_hint = wmodel;
+        opts.brand_hint = diag_brand ? diag_brand : L"";
+        opts.model_hint = diag_model ? diag_model : L"";
         opts.conn_hint = diag_conn;
         opts.ble_listen_ms = diag_conn == 2 ? 3000 : 0;
         char *report = malloc(OCTANS_AGENT_REPORT_CAP);
@@ -573,9 +641,9 @@ int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
     }
 
     int exit_code = 0;
-    if (strcmp(cmd, "list") == 0) {
+    if (wcscmp(cmd, L"list") == 0) {
         exit_code = run_list(eng, json_mode, list_wait_ms);
-    } else if (strcmp(cmd, "watch") == 0) {
+    } else if (wcscmp(cmd, L"watch") == 0) {
         SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
         char prev_json[16384] = {0};
         while (!InterlockedCompareExchange(&g_stop_watch, 0, 0) &&
@@ -602,7 +670,7 @@ int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
             }
         }
     } else {
-        fprintf(stderr, "Unknown command: %s\n", cmd);
+        fprintf(stderr, "Unknown command: %ls\n", cmd);
         print_usage();
         exit_code = 2;
     }

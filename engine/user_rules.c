@@ -531,6 +531,14 @@ static int find_template_entry(octans_proto_variant_t var, proto_entry_t *out) {
     return 0;
 }
 
+int octans_user_rule_is_passive(const octans_user_rule_t *r) {
+    if (!r) return 0;
+    if (r->template_variant == VAR_NONE) return r->tx == TX_LISTEN;
+    proto_entry_t entry;
+    return find_template_entry(r->template_variant, &entry) &&
+           octans_proto_entry_is_passive(&entry);
+}
+
 static void init_reading_from_rule(const octans_user_rule_t *r,
                                    const octans_hid_info_t *info,
                                    octans_proto_reading_t *out) {

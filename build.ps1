@@ -136,12 +136,17 @@ Write-Host "`n[1/7] Checking include/octans_ui_api.h C++ compatibility..."
 if ($LASTEXITCODE -ne 0) { throw "octans_ui_api.h C++ syntax check failed." }
 
 Write-Host "[2/7] Building build\octans-cli.exe (Headless Release -Os)..."
-$cliArgs = @("-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections", "-Iinclude") +
+$cliArgs = @("-municode", "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections", "-Iinclude") +
            $coreSources + $engineSources + @("cli\main.c", "-o", "build\octans-cli.exe", "-Wl,--gc-sections", "-s") + $backendLibs
 & clang @cliArgs
 if ($LASTEXITCODE -ne 0) { throw "Failed to build build\octans-cli.exe." }
 
 Write-Host "[3/7] Building & running build\test_engine.exe..."
+& clang -std=c11 -O1 -Wall -Wextra -Werror tests\test_cli_rules.c -luser32 -o build\test_cli_rules.exe
+if ($LASTEXITCODE -ne 0) { throw "CLI rule test compilation failed." }
+& .\build\test_cli_rules.exe
+if ($LASTEXITCODE -ne 0) { throw "CLI rule tests failed." }
+
 & .\tests\check_protocol_compat.ps1
 $testArgs = @("-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Iinclude", "-DOCTANS_DIAG_OBSERVER") +
             $coreSources + $engineSources + @("app\capture.c", "tests\test_engine.c", "-o", "build\test_engine.exe") + $backendLibs
@@ -270,6 +275,9 @@ foreach ($bin in @("build\octans-cli.exe", "build\Octans.exe")) {
         throw "Failed to inspect PE imports for $bin!"
     }
     $imports | ForEach-Object { Write-Host ("    " + $_.Line.Trim()) }
+    if ($bin -like '*octans-cli.exe' -and $imports -match 'shell32\.dll') {
+        throw "Unexpected SHELL32.dll dependency in the headless CLI."
+    }
     if ($imports -match "ws2_32|winhttp|wininet|d3d11|dxgi|dcomp|oleacc|libstdc\+\+|libgcc|tdh\.dll") {
         throw "Forbidden network, ETW, COM, or C++ runtime DLL imported by $bin!"
     }
