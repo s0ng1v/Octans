@@ -140,7 +140,7 @@ static uint32_t get_configured_poll_interval_ms(void) {
     get_config_ini_path(dir, ini);
     int seconds = (int)GetPrivateProfileIntW(L"General", L"PollIntervalSeconds", 15, ini);
     if (seconds < 15) seconds = 15;
-    if (seconds > 300) seconds = 300;
+    if (seconds > 3600) seconds = 3600;
     return octans_normalize_poll_interval_ms((uint32_t)seconds * 1000u);
 }
 

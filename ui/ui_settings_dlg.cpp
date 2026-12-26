@@ -934,7 +934,7 @@ static void ShowQueryModeDropdown(SettingsState &s) {
 }
 
 static void ShowPollIntervalDropdown(SettingsState &s) {
-    static const int intervals[] = {15, 30, 60, 120, 300};
+    static const int intervals[] = {15, 30, 60, 120, 300, 600, 1800, 3600};
     DropdownItem items[ARRAYSIZE(intervals)] = {};
     for (size_t i = 0; i < ARRAYSIZE(intervals); ++i) {
         _snwprintf(items[i].label, ARRAYSIZE(items[i].label) - 1,

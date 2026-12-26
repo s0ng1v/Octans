@@ -248,7 +248,7 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
         *value++ = 0;
         int seconds = _wtoi(value);
         char id[64] = {};
-        if (seconds < 15 || seconds > 300 || !WideCharToMultiByte(CP_UTF8, 0, row, -1, id, 64, nullptr, nullptr)) continue;
+        if (seconds < 15 || seconds > 3600 || !WideCharToMultiByte(CP_UTF8, 0, row, -1, id, 64, nullptr, nullptr)) continue;
         if (auto *entry = FindDisplay(id, true)) {
             entry->mask |= DISP_POLL;
             entry->prefs.poll_interval_seconds = seconds;
@@ -264,7 +264,7 @@ static void LoadUiConfig() {
     LoadDeviceDisplays(ini);
     int poll_interval_seconds = static_cast<int>(GetPrivateProfileIntW(L"General", L"PollIntervalSeconds", 15, ini));
     if (poll_interval_seconds < 15) poll_interval_seconds = 15;
-    if (poll_interval_seconds > 300) poll_interval_seconds = 300;
+    if (poll_interval_seconds > 3600) poll_interval_seconds = 3600;
     g_state.poll_interval_seconds = poll_interval_seconds;
 
     int style_v = static_cast<int>(GetPrivateProfileIntW(L"UI", L"TrayStyle", 0, ini));
@@ -1608,7 +1608,7 @@ bool SetDeviceQueryMode(const char *id, int mode) {
 }
 
 void ActionSetPollIntervalSeconds(int seconds, const char *id) {
-    if (seconds < 15 || seconds > 300) return;
+    if (seconds < 15 || seconds > 3600) return;
     wchar_t dir[MAX_PATH] = {}, ini[MAX_PATH] = {}, key[64] = {}, value[16] = {};
     GetUiIniPath(dir, ini);
     if (dir[0]) CreateDirectoryW(dir, nullptr);

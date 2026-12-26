@@ -16,7 +16,7 @@ extern "C" {
 #define OCTANS_MAX_DEVICES OCTANS_SNAPSHOT_CAP
 
 #define OCTANS_MIN_POLL_INTERVAL_MS 15000u
-#define OCTANS_MAX_POLL_INTERVAL_MS 300000u
+#define OCTANS_MAX_POLL_INTERVAL_MS 3600000u
 
 /** Standard backend error codes (0 = success, negative = failure). */
 enum {
