@@ -508,7 +508,7 @@ int octans_engine_reload_intervals(octans_engine_t *eng, uint64_t now_ms) {
         if (!value) continue;
         *value++ = 0;
         int seconds = _wtoi(value);
-        if (seconds < 15 || seconds > 300 || !*row ||
+        if (seconds < 15 || seconds > 3600 || !*row ||
             !WideCharToMultiByte(CP_UTF8, 0, row, -1, entries[count].id, 64, NULL, NULL)) continue;
         /* GetPrivateProfileSection can return duplicate keys. Keep the
          * first value, as interval_for does, with just one deadline. */
@@ -1495,7 +1495,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
          * permanently inaccessible collection must not reopen all HID devices
          * every 15 seconds. A new arrival always gets a fresh chance. */
         eng->metadata_retry_ms = eng->metadata_pending && !hp_changed && reason != POLL_HOTPLUG
-                               ? GetTickCount64() + OCTANS_MAX_POLL_INTERVAL_MS : 0;
+                               ? GetTickCount64() + 300000u : 0;
         eng->metadata_pending = 0;
         for (size_t i = 0; i < eng->iface_count; ++i) {
             const char *group = eng->ifaces[i].group_key;

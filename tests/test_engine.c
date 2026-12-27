@@ -1637,9 +1637,12 @@ static void test_write_wake_receiver_quiet(void) {
     info.output_len = 33u;
     wcsncpy(info.product, L"2.4G Wireless Receiver", 63);
     ASSERT_EQ_INT(1, octans_proto_is_write_wake_receiver(&info));
+    wcsncpy(info.product, L"T88-2.4G", 63);
+    ASSERT_EQ_INT(1, octans_proto_is_write_wake_receiver(&info));
     info.interface_num = 2;
     ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&info));
     info.interface_num = 3;
+    wcsncpy(info.product, L"2.4G Wireless Receiver", 63);
     info.manufacturer[0] = L'X';
     ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&info));
     info.manufacturer[0] = 0;
@@ -1772,6 +1775,7 @@ static void test_poll_interval_config(void) {
     ASSERT_EQ_INT((int)OCTANS_MIN_POLL_INTERVAL_MS, (int)octans_normalize_poll_interval_ms(0u));
     ASSERT_EQ_INT((int)OCTANS_MIN_POLL_INTERVAL_MS, (int)octans_normalize_poll_interval_ms(1000u));
     ASSERT_EQ_INT(30000, (int)octans_normalize_poll_interval_ms(30000u));
+    ASSERT_EQ_INT(3600000, (int)octans_normalize_poll_interval_ms(3600000u));
     ASSERT_EQ_INT((int)OCTANS_MAX_POLL_INTERVAL_MS,
                   (int)octans_normalize_poll_interval_ms(OCTANS_MAX_POLL_INTERVAL_MS + 1u));
     ASSERT_EQ_INT(OCTANS_ERR_INVALID_ARG, octans_engine_set_poll_interval_ms(NULL, 30000u));
