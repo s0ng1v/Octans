@@ -7072,6 +7072,27 @@ int octans_proto_is_write_wake_receiver(const octans_hid_info_t *info) {
            !info->manufacturer[0] && !_wcsicmp(info->product, L"2.4G Wireless Receiver");
 }
 
+/* #239/#166: every Output write to these receivers wakes the sleeping device.
+ * Exact poll collections of the Bytech 2.4G keyboard (258A:01BB), the AULA
+ * Kunlun X5 Ultra receiver (38A6:28F9) and the Leadjoy Xeno Pro dongle
+ * (4131:830A) are therefore served from the cached reading while idle. */
+int octans_proto_is_idle_cache_receiver(const octans_hid_info_t *info) {
+    if (octans_proto_is_write_wake_receiver(info)) return 1;
+    if (!info || info->is_bluetooth || info->is_system_exclusive || info->open_error ||
+        info->feature_len || !info->output_len)
+        return 0;
+    if (info->vid == 0x258Au && info->pid == 0x01BBu)
+        return info->usage_page == 0xFF02u && info->usage == 2u &&
+               info->input_len == 20u && info->output_len == 20u;
+    if (info->vid == 0x38A6u && info->pid == 0x28F9u)
+        return info->interface_num == 2 && info->usage_page == 0xFFA8u &&
+               info->usage == 2u && info->input_len == 64u && info->output_len == 64u;
+    if (info->vid == 0x4131u && info->pid == 0x830Au)
+        return info->interface_num == 3 && info->usage_page == 0xFF80u &&
+               info->usage == 1u && info->input_len == 65u && info->output_len == 65u;
+    return 0;
+}
+
 /* Official LEOBOG ONE & AULA F99 desktop drivers (Dev/kb/.../KB.ini) mark 258A:010C
  * wired models with ShowPower=0; sending 520B SetFeature(0x87) flashes RGB / resets power. */
 /* HP Keyboard 2.0 Dev/kb/GT98/KB.ini. Even the full 03 00 00 00 03 3C

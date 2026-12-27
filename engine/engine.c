@@ -1434,11 +1434,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             group_hit[i] = 1;
             continue;
         }
-        /* #239: skip the whole physical receiver before any saved rule,
+        /* #239/#166: skip the whole physical receiver before any saved rule,
          * built-in or broad scan. Startup, actual insertion and manual
          * refresh still get a live query, even after a missed first read. */
         if (!manual && !is_initial_poll && !added[i] &&
-            octans_proto_is_write_wake_receiver(info) &&
+            octans_proto_is_idle_cache_receiver(info) &&
             octans_kbd_activity_quiet(info->group_key, poll_now_ms)) {
             for (size_t k = 0; k < eng->iface_count; ++k)
                 if (!strcmp(info->group_key, eng->ifaces[k].group_key)) group_hit[k] = 1;

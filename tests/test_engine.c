@@ -1713,8 +1713,8 @@ static void test_keyboard_activity_window(void) {
     ASSERT_TRUE(octans_kbd_activity_quiet("rx", 5000));
     octans_kbd_activity_note(octans_hotplug_path_key(L"KEYBOARD"), 5000);
     octans_kbd_activity_sync(h, 3, NULL);
-    ASSERT_TRUE(!octans_kbd_activity_quiet("rx", 34999));
-    ASSERT_TRUE(octans_kbd_activity_quiet("rx", 35000));
+    ASSERT_TRUE(!octans_kbd_activity_quiet("rx", 64999));
+    ASSERT_TRUE(octans_kbd_activity_quiet("rx", 65000));
     uint8_t added[3] = {1};
     octans_kbd_activity_sync(h, 3, added);
     ASSERT_TRUE(octans_kbd_activity_quiet("rx", 5100));
@@ -1750,7 +1750,7 @@ static void test_idle_keyboard_receivers(void) {
         ASSERT_TRUE(octans_kbd_activity_quiet("key",1000));
         octans_kbd_activity_note(octans_hotplug_path_key(h[1].path),2000);
         ASSERT_TRUE(!octans_kbd_activity_quiet("key",2200));
-        ASSERT_TRUE(octans_kbd_activity_quiet("key",32000));
+        ASSERT_TRUE(octans_kbd_activity_quiet("key",62000));
         octans_kbd_activity_sync(NULL,0,NULL);
         octans_merge_state_t m;
         octans_merge_init(&m);
@@ -1766,6 +1766,107 @@ static void test_idle_keyboard_receivers(void) {
         octans_merge_apply(&m,NULL,0,420000);
         ASSERT_TRUE(!m.slots[0].in_use);
     }
+}
+
+/* #239/#166: Output writes wake these receivers, so an idle group must keep
+ * showing its cached reading until new input arrives. */
+static void test_idle_cache_receivers(void) {
+    static const struct {
+        uint16_t vid, pid;
+        int mi;
+        uint16_t page, usage, in, out;
+    } devs[] = {
+        {0x258A, 0x01BB, 1, 0xFF02, 2, 20, 20}, /* Bytech 2.4G keyboard */
+        {0x38A6, 0x28F9, 2, 0xFFA8, 2, 64, 64}, /* AULA Kunlun X5 Ultra */
+        {0x4131, 0x830A, 3, 0xFF80, 1, 65, 65}, /* Leadjoy Xeno Pro */
+    };
+    for (size_t d = 0; d < ARRAYSIZE(devs); ++d) {
+        octans_hid_info_t h[4] = {
+            {.vid=devs[d].vid,.pid=devs[d].pid,.interface_num=devs[d].mi,
+             .usage_page=devs[d].page,.usage=devs[d].usage,
+             .input_len=devs[d].in,.output_len=devs[d].out,.group_key="g"},
+            {.vid=devs[d].vid,.pid=devs[d].pid,.usage_page=1,.usage=6,.path=L"keys",
+             .group_key="g"},
+            {.vid=devs[d].vid,.pid=devs[d].pid,.usage_page=1,.usage=2,.path=L"mouse",
+             .group_key="g"},
+            {.vid=devs[d].vid,.pid=devs[d].pid,.usage_page=1,.usage=5,.path=L"pad",
+             .group_key="g"}
+        };
+        ASSERT_TRUE(octans_proto_is_idle_cache_receiver(h));
+        h[0].is_bluetooth = 1;
+        ASSERT_TRUE(!octans_proto_is_idle_cache_receiver(h));
+        h[0].is_bluetooth = 0;
+        h[0].feature_len = 8;
+        ASSERT_TRUE(!octans_proto_is_idle_cache_receiver(h));
+        h[0].feature_len = 0;
+        h[0].usage_page ^= 1u;
+        ASSERT_TRUE(!octans_proto_is_idle_cache_receiver(h));
+        h[0].usage_page = devs[d].page;
+        ASSERT_EQ_INT(0, octans_proto_is_idle_cache_receiver(NULL));
+
+        octans_kbd_activity_sync(h, 4, NULL);
+        ASSERT_TRUE(octans_kbd_activity_quiet("g", 1000));
+        octans_kbd_activity_note(octans_hotplug_path_key(h[1].path), 1000);
+        ASSERT_TRUE(!octans_kbd_activity_quiet("g", 1000));
+        ASSERT_TRUE(!octans_kbd_activity_quiet("g", 1000 + OCTANS_KBD_IDLE_MS - 1));
+        ASSERT_TRUE(octans_kbd_activity_quiet("g", 1000 + OCTANS_KBD_IDLE_MS));
+        /* Any input of the same receiver, gamepad and mouse included, resumes. */
+        octans_kbd_activity_note(octans_hotplug_path_key(h[3].path), 70000);
+        ASSERT_TRUE(!octans_kbd_activity_quiet("g", 70001));
+        octans_kbd_activity_note(octans_hotplug_path_key(h[2].path), 70000);
+        ASSERT_TRUE(!octans_kbd_activity_quiet("g", 70001));
+
+        octans_merge_state_t m;
+        octans_merge_init(&m);
+        octans_proto_reading_t r;
+        octans_reading_init(&r);
+        r.valid = 1;
+        r.vid = h[0].vid;
+        r.pid = h[0].pid;
+        r.kind = OCTANS_DEV_KEYBOARD;
+        r.conn = OCTANS_CONN_DONGLE_24G;
+        r.power_state = OCTANS_PWR_DISCHARGING;
+        r.battery_percent = 66;
+        strcpy(r.poll_group, "g");
+        octans_merge_apply(&m, &r, 1, 1000ULL);
+        ASSERT_TRUE(octans_merge_hold_keyboard(&m, "g"));
+        octans_merge_apply(&m, NULL, 0, 1000ULL + OCTANS_KBD_IDLE_MS);
+        ASSERT_TRUE(m.slots[0].in_use && m.slots[0].view.cached_reading);
+        ASSERT_EQ_INT(66, (int)m.slots[0].view.battery_percent);
+        /* The cached path must never refresh the sample timestamp. */
+        ASSERT_EQ_INT(1000, (int)m.slots[0].last_valid_ms);
+        ASSERT_EQ_INT(OCTANS_DEFER_QUIET, m.slots[0].poll_deferred);
+        m.slots[0].poll_deferred = 0;
+        /* Every device reuses the same interface path names in this fixture. */
+        octans_kbd_activity_sync(NULL, 0, NULL);
+    }
+    octans_kbd_activity_sync(NULL, 0, NULL);
+    ASSERT_TRUE(!octans_kbd_activity_quiet("g", 80000));
+
+    /* A composite dongle splits its gamepad collection into another interface
+     * group (&ig_00); its input still belongs to the single receiver. */
+    octans_hid_info_t pad[2] = {
+        {.vid=0x4131,.pid=0x830A,.interface_num=3,.usage_page=0xFF80,.usage=1,
+         .input_len=65,.output_len=65,.group_key="pad"},
+        {.vid=0x4131,.pid=0x830A,.usage_page=1,.usage=5,.path=L"pad_input",
+         .group_key="pad_ig"}
+    };
+    octans_kbd_activity_sync(pad, 2, NULL);
+    octans_kbd_activity_note(octans_hotplug_path_key(L"pad_input"), 1000);
+    ASSERT_TRUE(!octans_kbd_activity_quiet("pad", 1000));
+    /* Two receivers share the PID: activity never crosses between them. */
+    octans_hid_info_t twin[3] = {
+        {.vid=0x4131,.pid=0x830A,.interface_num=3,.usage_page=0xFF80,.usage=1,
+         .input_len=65,.output_len=65,.group_key="twin"},
+        {.vid=0x4131,.pid=0x830A,.usage_page=1,.usage=5,.path=L"twin_input",
+         .group_key="twin_ig"},
+        {.vid=0x4131,.pid=0x830A,.interface_num=3,.usage_page=0xFF80,.usage=1,
+         .input_len=65,.output_len=65,.group_key="twin2"}
+    };
+    octans_kbd_activity_sync(twin, 3, NULL);
+    /* Unattributable input leaves the group pollable instead of waking it. */
+    ASSERT_TRUE(!octans_kbd_activity_quiet("twin", 1000));
+    octans_kbd_activity_sync(NULL, 0, NULL);
 }
 
 static void test_poll_interval_config(void) {
@@ -16886,6 +16987,7 @@ int main(void) {
     test_write_wake_receiver_quiet();
     test_keyboard_activity_window();
     test_idle_keyboard_receivers();
+    test_idle_cache_receivers();
     test_leadjoy_xeno_pro();
     test_aula_l5_receiver();
     test_xiberia_f016();

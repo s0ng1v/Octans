@@ -4,6 +4,10 @@
 #include <windows.h>
 #include "../core/hid_enum.h"
 
+/* A group with no keyboard, mouse or gamepad input for this long keeps
+ * showing its cached reading instead of being polled awake. */
+#define OCTANS_KBD_IDLE_MS 60000u
+
 /* The app owns the message window. Only the enumeration worker changes the
  * watch list. Paths identify physical keyboards sharing a receiver VID/PID. */
 void octans_kbd_activity_attach(HWND window);
