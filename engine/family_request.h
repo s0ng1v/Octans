@@ -163,6 +163,8 @@ void octans_proto_build_jieli_query(uint8_t seq, uint8_t target, uint8_t tlv_typ
 int octans_proto_parse_jieli_tlv(const uint8_t *buf, size_t len, uint8_t expected_seq, uint8_t *out_pct);
 
 void octans_proto_build_via_battery(uint8_t out33[33]);
+void octans_proto_build_via_protocol_version(uint8_t out33[33]);
+int octans_proto_parse_via_protocol_version(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_semico_aa55(uint8_t cmd, int with_report_id, uint8_t *out_buf, size_t len);
 int octans_proto_parse_semico_aa55(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 /* 0 keyboard only / 1 ML7 only / 2 ambiguous, keyboard gets first attempt. */
