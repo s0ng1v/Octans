@@ -207,7 +207,9 @@ int octans_proto_parse_mchose_m7(const uint8_t *buf, size_t len, uint8_t expecte
 void octans_proto_build_mchose_g7max(uint8_t report_id, uint8_t out64[64]);
 int octans_proto_parse_mchose_g7max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
+void octans_proto_build_mchose_by_wired(uint8_t report_id, uint8_t out520[520]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
+int octans_proto_parse_aula_f99_bt(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_event(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, int *out_connected);
 /* Official M HUB read-only model query (13 05) for shared 41E4:2004
@@ -632,6 +634,11 @@ int octans_proto_no_power_group(const octans_hid_info_t *info,
 int octans_proto_hi75_psd(const uint8_t *buf, size_t len);
 int octans_proto_hi75_guard(const octans_hid_info_t *info,
                              const octans_hid_info_t *all, size_t count);
+/* Named F99 258A:010C batch rev 0x1401: anonymous sibling set + official wired query. */
+int octans_proto_aula_f99_1401_wired(const octans_hid_info_t *info,
+                                     const octans_hid_info_t *all, size_t count);
+/* True only for the live-verified AULA F99 Bluetooth vendor HID fingerprint. */
+int octans_proto_is_aula_f99_bt(const octans_hid_info_t *info);
 enum { RAINY_OTHER, RAINY_HOLD, RAINY_QUERY };
 int octans_proto_rainy75_guard(const octans_hid_info_t *info,
                                const octans_hid_info_t *all, size_t count);

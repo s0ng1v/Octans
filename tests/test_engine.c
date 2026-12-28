@@ -12473,6 +12473,287 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
 }
 
+
+/* AULA F99 USB batch rev 0x1401: the only anonymous 258A:010C case allowed
+ * past the HI75 guard. Other revisions and all named ShowPower=0 boards keep
+ * the upstream protection. Frames below are sanitised protocol samples. */
+static void test_aula_f99_1401_wired(void) {
+    enum { F99_N = 3 };
+    octans_hid_info_t grp[F99_N];
+    memset(grp, 0, sizeof(grp));
+    for (size_t i = 0; i < F99_N; ++i) {
+        grp[i].vid = 0x258Au; grp[i].pid = 0x010Cu;
+        grp[i].usage_page = 0xFF00u; grp[i].usage = 0x0001u;
+        grp[i].interface_num = 1; grp[i].version = 0x1401u;
+        grp[i].input_len = 8u; grp[i].output_len = 0u; grp[i].feature_len = 520u;
+        wcscpy(grp[i].manufacturer, L"BY Tech");
+        wcscpy(grp[i].product, L"Gaming Keyboard");
+        strcpy(grp[i].group_key, "258a:010c@usb-port");
+    }
+    grp[1].feature_len = 6u; grp[1].input_len = 0u;
+    grp[2].feature_len = 0u; grp[2].input_len = 4u;
+    ASSERT_EQ_INT(1, octans_proto_aula_f99_1401_wired(&grp[0], grp, F99_N));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&grp[0]));
+
+    /* Request layout from Aula Hub 2.7.1 wired SDK sendCommand(getKeyboardPower):
+     * reportId 0x06 comes from the first Feature value cap; payload is
+     * [87 00 00 01 00 02 00 ...] and the remaining bytes are zero. */
+    uint8_t req[520];
+    octans_proto_build_mchose_by_wired(0x06u, req);
+    const uint8_t req_head[7] = {0x06u, 0x87u, 0x00u, 0x00u, 0x01u, 0x00u, 0x02u};
+    ASSERT_TRUE(!memcmp(req, req_head, sizeof(req_head)));
+    uint8_t req_tail_nonzero = 0;
+    for (size_t i = sizeof(req_head); i < sizeof(req); ++i) req_tail_nonzero |= req[i];
+    ASSERT_EQ_INT(0, req_tail_nonzero);
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(req, sizeof(req), 1, &r));
+    ASSERT_TRUE(!r.valid);
+
+    /* Sanitised live capture (one authorized query, 100%, charging, flags 0x10).
+     * The rest of the 520-byte reply was zero padding. */
+    uint8_t reply[520];
+    memset(reply, 0, sizeof(reply));
+    const uint8_t live10[10] = {0x06u, 0x87u, 0x00u, 0x00u, 0x01u, 0x00u, 0x02u, 0x00u, 0x64u, 0x10u};
+    memcpy(reply, live10, sizeof(live10));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_TRUE(r.valid && !r.is_estimated);
+
+    /* Synthetic frames exercise the remaining official two-nibble states:
+     * level at reply[8], charging high nibble == 1, full low nibble == 1. */
+    reply[8] = 0x4Bu; reply[9] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_TRUE(r.valid && !r.is_estimated);
+    reply[8] = 0x4Bu; reply[9] = 0x10u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    reply[8] = 0x64u; reply[9] = 0x11u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Unknown/malformed must not become a percentage: zero-filled padding,
+     * zero level (even when charging), >100, reserved flags, short replies,
+     * wrong report ID and a bad 0x87 header are all rejected. */
+    memset(reply, 0, sizeof(reply));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+    memcpy(reply, live10, sizeof(live10));
+    reply[8] = 0x00u; reply[9] = 0x10u;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+    reply[8] = 0x65u; reply[9] = 0x10u;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+    reply[8] = 0x4Bu; reply[9] = 0x14u;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+    memcpy(reply, live10, sizeof(live10));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(reply, 9u, 1, &r));
+    reply[0] = 0x07u;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+    reply[0] = 0x06u; reply[1] = 0x88u;
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(reply, sizeof(reply), 1, &r));
+
+    /* Same IDs / descriptors on another revision or unsafe sibling stay guarded and unnamed. */
+    octans_hid_info_t bad = grp[0];
+    bad.version = 0x1400u;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&bad, grp, F99_N));
+    bad.version = 0x0101u;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&bad, grp, F99_N));
+    bad = grp[0]; bad.interface_num = 0;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&bad, grp, F99_N));
+    bad = grp[0]; bad.input_len = 4u;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&bad, grp, F99_N));
+    bad = grp[0]; bad.feature_len = 519u;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&bad, grp, F99_N));
+    bad = grp[0]; bad.output_len = 20u;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&bad, grp, F99_N));
+    bad = grp[0]; bad.is_system_exclusive = 1;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&bad, grp, F99_N));
+    octans_hid_info_t neg[F99_N];
+    memcpy(neg, grp, sizeof(grp)); neg[0].version = 0x1400u;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&neg[0], neg, F99_N));
+    memcpy(neg, grp, sizeof(grp)); wcscpy(neg[0].product, L"AULA F99");
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&neg[0], neg, F99_N));
+    memcpy(neg, grp, sizeof(grp)); wcscpy(neg[0].manufacturer, L"LEOBOG");
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&neg[0], neg, F99_N));
+    memcpy(neg, grp, sizeof(grp)); wcscpy(neg[1].product, L"MCHOSE G75");
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&neg[0], neg, F99_N));
+    memcpy(neg, grp, sizeof(grp)); neg[1].feature_len = 520u;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&neg[0], neg, F99_N));
+    memcpy(neg, grp, sizeof(grp)); neg[1].feature_len = 0u; neg[1].output_len = 20u;
+    ASSERT_EQ_INT(0, octans_proto_aula_f99_1401_wired(&neg[0], neg, F99_N));
+
+    const proto_entry_t *entry = first_matching_entry_two_pass(&grp[0]);
+    ASSERT_TRUE(entry != NULL);
+    if (entry) {
+        octans_reading_init(&r);
+        octans_proto_init_reading_from_entry(entry, &grp[0], &r);
+        ASSERT_TRUE(!wcscmp(r.brand, L"AULA"));
+        ASSERT_TRUE(!wcscmp(r.name, L"AULA F99"));
+        ASSERT_EQ_INT(OCTANS_CONN_WIRED, r.conn);
+        octans_reading_init(&r);
+        octans_proto_init_reading_from_entry(entry, &bad, &r);
+        ASSERT_TRUE(wcscmp(r.name, L"AULA F99") != 0);
+        ASSERT_TRUE(wcscmp(r.brand, L"AULA") != 0);
+    }
+}
+
+
+
+/* AULA F99 Bluetooth: live-confirmed BEKEN vendor collection only. The reply is
+ * the same validated 20-byte BY power frame as the existing 2.4G parser. */
+static void test_aula_f99_bt(void) {
+    octans_hid_info_t bt;
+    memset(&bt, 0, sizeof(bt));
+    bt.vid = 0x3554u; bt.pid = 0xFA08u; bt.is_bluetooth = 1;
+    bt.usage_page = 0xFF02u; bt.usage = 0x0002u;
+    bt.input_len = 20u; bt.output_len = 20u; bt.feature_len = 0u;
+    wcscpy(bt.manufacturer, L"BEKEN");
+    wcscpy(bt.product, L"Keyboard");
+    strcpy(bt.group_key, "bt-f99-vendor-test");
+    ASSERT_TRUE(octans_proto_is_aula_f99_bt(&bt));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&bt));
+    int decided = 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (!octans_proto_matches_iface(&g_protocols[i], &bt)) continue;
+        ++decided;
+        ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, (int)g_protocols[i].variant);
+        ASSERT_TRUE(strcmp(g_protocols[i].name, "AULA F99") == 0);
+        ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)g_protocols[i].conn);
+    }
+    ASSERT_EQ_INT(1, decided);
+    const proto_entry_t *entry = first_matching_entry_two_pass(&bt);
+    ASSERT_TRUE(entry != NULL);
+    octans_proto_reading_t r;
+    if (entry) {
+        octans_reading_init(&r);
+        octans_proto_init_reading_from_entry(entry, &bt, &r);
+        ASSERT_TRUE(!wcscmp(r.brand, L"AULA"));
+        ASSERT_TRUE(!wcscmp(r.name, L"AULA F99"));
+        ASSERT_EQ_INT(OCTANS_DEV_KEYBOARD, r.kind);
+        ASSERT_EQ_INT(OCTANS_CONN_BLUETOOTH, r.conn);
+        ASSERT_EQ_INT(1, r.drop_when_missing);
+        ASSERT_TRUE(!strncmp(r.stable_id, "3554:", 5));
+    }
+
+    /* One authorized WriteFile request; the sole live raw reply had checksum 0xC5.
+     * Raw bytes 0x13 0x4A 0x01 0x00 0x02 0x64 0x01 => 100%, full-flag without
+     * charging, which Octans deliberately reports as discharging, never charging. */
+    const uint8_t live20[20] = {0x13u,0x4Au,0x01u,0x00u,0x02u,0x64u,0x01u,0,0,0,0,0,0,0,0,0,0,0,0,0xC5u};
+    uint8_t reply[20];
+    memcpy(reply, live20, sizeof(reply));
+    ASSERT_EQ_INT(0xC5, octans_crc_sum_range(reply, 0u, 18u));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_aula_f99_bt(reply, sizeof(reply), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_TRUE(r.valid && !r.is_estimated);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(reply, sizeof(reply), 0, &r));
+
+    /* Synthetic BT transport frames using the same official layout. */
+    reply[5] = 75u; reply[6] = 0x00u; reply[19] = octans_crc_sum_range(reply, 0u, 18u);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(reply, sizeof(reply), 0, &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    reply[5] = 75u; reply[6] = 0x10u; reply[19] = octans_crc_sum_range(reply, 0u, 18u);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(reply, sizeof(reply), 0, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    reply[5] = 100u; reply[6] = 0x11u; reply[19] = octans_crc_sum_range(reply, 0u, 18u);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(reply, sizeof(reply), 0, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    memcpy(reply, live20, sizeof(reply));
+    reply[19] ^= 0xFFu;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_f99_bt(reply, sizeof(reply), &r));
+    memcpy(reply, live20, sizeof(reply));
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_f99_bt(reply, 19u, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(reply, 6u, 0, &r));
+    memset(reply, 0, sizeof(reply));
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_f99_bt(reply, sizeof(reply), &r));
+    memcpy(reply, live20, sizeof(reply)); reply[0] = 0x12u;
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_f99_bt(reply, sizeof(reply), &r));
+    uint8_t bt_req[20];
+    octans_proto_build_mchose_by_wireless(bt_req);
+    const uint8_t want_req[20] = {0x13u,0x4Au,0x01u,0x00u,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x5Eu};
+    ASSERT_TRUE(!memcmp(bt_req, want_req, sizeof(want_req)));
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_f99_bt(bt_req, sizeof(bt_req), &r));
+
+    /* Only the exact non-exclusive Bluetooth vendor collection may match; other
+     * F99/FA08/AULA/BEKEN siblings and wrong capabilities must stay untouched. */
+    octans_hid_info_t bad = bt;
+    bad.is_bluetooth = 0; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.is_system_exclusive = 1; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.open_error = 1; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.pid = 0xFA07u; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.pid = 0xFA09u; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.vid = 0x3555u; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.usage_page = 0xFF00u; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.usage = 1u; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.input_len = 19u; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.input_len = 21u; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.output_len = 19u; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; bad.feature_len = 6u; ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; wcscpy(bad.manufacturer, L"SIN"); ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; wcscpy(bad.manufacturer, L"AULA"); ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; wcscpy(bad.product, L"Gaming Keyboard"); ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    bad = bt; wcscpy(bad.product, L"2.4G Wireless Receiver"); ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    ASSERT_TRUE(first_matching_variant_info(&bad) != VAR_KB_MCHOSE_BY);
+    bad = bt; bad.usage_page = 0x0001u; bad.usage = 0x0006u; bad.input_len = 9u; bad.output_len = 2u;
+    ASSERT_TRUE(!octans_proto_is_aula_f99_bt(&bad));
+    ASSERT_TRUE(first_matching_variant_info(&bad) != VAR_KB_MCHOSE_BY);
+
+    /* Bluetooth card disappears on the next complete miss instead of sleeping for 5 minutes. */
+    if (entry) {
+        octans_merge_state_t m;
+        octans_device_view_t views[4];
+        octans_merge_init(&m);
+        octans_reading_init(&r);
+        octans_proto_init_reading_from_entry(entry, &bt, &r);
+        r.valid = 1; r.battery_percent = 100; r.power_state = OCTANS_PWR_DISCHARGING;
+        octans_merge_apply(&m, &r, 1u, 1000ULL);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4u));
+        ASSERT_EQ_INT(OCTANS_CONN_BLUETOOTH, views[0].conn);
+        ASSERT_EQ_INT(100, views[0].battery_percent);
+        octans_merge_apply(&m, NULL, 0u, 2000ULL);
+        ASSERT_EQ_INT(0, (int)octans_merge_export(&m, views, 4u));
+    }
+
+    /* Regression for the observed wired-sleeping ghost: wired F99 is valid only
+     * while present; a complete miss drops it instead of retaining a sleeping card. */
+    octans_hid_info_t wired;
+    memset(&wired, 0, sizeof(wired));
+    wired.vid = 0x258Au; wired.pid = 0x010Cu; wired.version = 0x1401u; wired.interface_num = 1;
+    wired.usage_page = 0xFF00u; wired.usage = 1u; wired.input_len = 8u; wired.output_len = 0u; wired.feature_len = 520u;
+    wcscpy(wired.manufacturer, L"BY Tech"); wcscpy(wired.product, L"Gaming Keyboard");
+    const proto_entry_t *went = first_matching_entry_two_pass(&wired);
+    ASSERT_TRUE(went != NULL);
+    if (went) {
+        octans_merge_state_t m;
+        octans_device_view_t views[4];
+        octans_merge_init(&m);
+        octans_reading_init(&r);
+        octans_proto_init_reading_from_entry(went, &wired, &r);
+        ASSERT_EQ_INT(1, r.drop_when_missing);
+        r.valid = 1; r.battery_percent = 100; r.power_state = OCTANS_PWR_CHARGING;
+        octans_merge_apply(&m, &r, 1u, 1000ULL);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4u));
+        ASSERT_EQ_INT(OCTANS_CONN_WIRED, views[0].conn);
+        octans_merge_apply(&m, NULL, 0u, 2000ULL);
+        ASSERT_EQ_INT(0, (int)octans_merge_export(&m, views, 4u));
+    }
+}
+
 /* ---- PR #137: Razer DeathAdder V3 Pro / LANGTU L99 / HyperX Cloud Flight ---- */
 static void test_dav3_langtu_and_cloud_flight(void) {
     octans_proto_reading_t r;
@@ -16939,6 +17220,8 @@ int main(void) {
     test_keychron_k3pro_beacon();
     test_v212_issues_batch();
     test_hi75_wired_no_flicker_and_k98_nibble();
+    test_aula_f99_1401_wired();
+    test_aula_f99_bt();
     test_misiom_m720_and_atk_a9pro();
     test_monka_mk6075pro_24g();
     test_ilovbee_b98_24g();

@@ -267,7 +267,7 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
     const size_t body_cap = cap - summary_reserve;
     octans_textbuf_t tb;
 
-    HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\OctansHidPollMutex");
+    HANDLE mutex = octans_hid_open_poll_mutex(L"Local\\OctansHidPollMutex");
     DWORD lock = mutex ? octans_hid_wait(mutex, 5000u) : WAIT_FAILED;
     int lock_ok = lock == WAIT_OBJECT_0 || lock == WAIT_ABANDONED;
 

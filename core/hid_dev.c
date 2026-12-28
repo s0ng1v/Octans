@@ -57,6 +57,17 @@ int octans_hid_paused(void) {
     return stop_event && WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0;
 }
 
+/* A tray or diagnostic launched at another integrity level can own the mutex
+ * with a DACL that refuses another CreateMutexW(MUTEX_ALL_ACCESS). Joining
+ * the existing object with only wait/abandon rights keeps every HID poller
+ * on the same lock; callers still treat NULL as unavailable. */
+HANDLE octans_hid_open_poll_mutex(const wchar_t *name) {
+    if (!name || !name[0]) return NULL;
+    HANDLE mutex = CreateMutexW(NULL, FALSE, name);
+    if (mutex) return mutex;
+    return OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, name);
+}
+
 uint32_t octans_hid_wait(void *completion, uint32_t timeout) {
     if (!completion) {
         if (stop_event) return WaitForSingleObject(stop_event, timeout);

@@ -12,6 +12,8 @@ extern "C" {
  * closing a handle on another thread. CLI processes leave this disabled. */
 void octans_hid_set_stop_event(void *event);
 int octans_hid_paused(void);
+/* Open the cross-process poll mutex, joining an existing object if creating it is denied. */
+void *octans_hid_open_poll_mutex(const wchar_t *name);
 /* Wait for a handle, or just delay if NULL. Suspend interrupts both. */
 uint32_t octans_hid_wait(void *handle, uint32_t timeout_ms);
 

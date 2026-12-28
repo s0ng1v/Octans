@@ -2492,6 +2492,19 @@ void octans_proto_build_mchose_by_wireless(uint8_t out20[20]) {
     out20[19] = octans_crc_sum_range(out20, 0u, 18u); /* 0x5E checksum */
 }
 
+/* Official Aula Hub 2.7.1 wired BY keyboard (F75/F87/F87Pro/F99):
+ * WebHID sendFeatureReport(reportId, [87 00 00 01 00 02 ... 00]); Windows
+ * HidD_SetFeature prepends the same Report ID. No checksum is documented or
+ * sent for this request. Live-verified once on F99 USB (bcdDevice 0x1401). */
+void octans_proto_build_mchose_by_wired(uint8_t report_id, uint8_t out520[520]) {
+    if (!out520) return;
+    memset(out520, 0, 520u);
+    out520[0] = report_id;
+    out520[1] = 0x87u; /* getKeyboardPower */
+    out520[4] = 0x01u;
+    out520[6] = 0x02u;
+}
+
 static int decode_mchose_by_24g_power(uint8_t lvl, uint8_t flags, octans_proto_reading_t *out) {
     if (lvl == 0u || lvl > 100u) return 0;
     out->battery_percent = (int8_t)lvl;
@@ -2544,6 +2557,15 @@ int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, o
         flags = buf[base + 5u];
         return decode_mchose_by_24g_power(lvl, flags, out);
     }
+}
+
+/* Strict live path for AULA F99 Bluetooth: raw ReadFile must return the full
+ * 20-byte numbered report, including report ID 0x13 and the checksum at [19].
+ * This does not relax or alter the generic parser used by other transports. */
+int octans_proto_parse_aula_f99_bt(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len != 20u || buf[0] != 0x13u) return 0;
+    if (buf[19] != octans_crc_sum_range(buf, 0u, 18u)) return 0;
+    return octans_proto_parse_mchose_by(buf, len, 0, out);
 }
 
 /* #166: unsolicited events are full report 13 frames. No truncated or
@@ -7166,6 +7188,46 @@ static int anonymous_by_010c(const octans_hid_info_t *info,
     return 1;
 }
 
+/* User-confirmed AULA F99 USB batch: BY Tech generic names, bcdDevice 0x1401,
+ * MI_01 FF00:0001 with an 8-byte IN report and a 520-byte Feature report.
+ * This is deliberately narrower than VID/PID: other revisions and every
+ * named ShowPower=0 board stay behind the existing HI75/no-power guards.
+ * One authorized live query on this batch returned a valid 0x87 reply.
+ * The sibling topology still has to pass anonymous_by_010c() unchanged. */
+static int is_aula_f99_1401_iface(const octans_hid_info_t *info) {
+    return info && info->vid == 0x258Au && info->pid == 0x010Cu &&
+           !info->is_bluetooth && !info->is_system_exclusive &&
+           info->version == 0x1401u && info->interface_num == 1 &&
+           info->usage_page == 0xFF00u && info->usage == 0x0001u &&
+           info->input_len == 8u && info->output_len == 0u && info->feature_len == 520u &&
+           !_wcsicmp(info->manufacturer, L"BY Tech") &&
+           !_wcsicmp(info->product, L"Gaming Keyboard");
+}
+
+int octans_proto_aula_f99_1401_wired(const octans_hid_info_t *info,
+                                     const octans_hid_info_t *all, size_t count) {
+    return anonymous_by_010c(info, all, count) && is_aula_f99_1401_iface(info);
+}
+
+/* AULA F99 Bluetooth on this machine: OS name AULA-F99 3.0, Classic HID,
+ * BEKEN/Keyboard, VID:PID 3554:FA08. Only the non-exclusive vendor collection
+ * FF02:0002 (usage 2) with report ID 0x13 and 20-byte IN/OUT is eligible.
+ * One authorized single WriteFile returned the 20-byte BY power reply:
+ * 13 4A 01 00 02 64 01 ... C5 (valid checksum, 100%, discharging/full flag).
+ * The Windows standard Bluetooth battery property is absent on this device. */
+static int is_aula_f99_bt_iface(const octans_hid_info_t *info) {
+    return info && info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
+           info->vid == 0x3554u && info->pid == 0xFA08u &&
+           info->usage_page == 0xFF02u && info->usage == 0x0002u &&
+           info->input_len == 20u && info->output_len == 20u && info->feature_len == 0u &&
+           !_wcsicmp(info->manufacturer, L"BEKEN") &&
+           !_wcsicmp(info->product, L"Keyboard");
+}
+
+int octans_proto_is_aula_f99_bt(const octans_hid_info_t *info) {
+    return is_aula_f99_bt_iface(info);
+}
+
 int octans_proto_hi75_psd(const uint8_t *buf, size_t len) {
     /* OemDrv 49D0E0 copies the six-byte PSD for Hi75, Hi75 RGB and Hi75C Pro. */
     static const uint8_t prefix[] = {6,0x82,1,0,1,0,6,0, 3,0,0,0,0};
@@ -7178,6 +7240,8 @@ int octans_proto_hi75_guard(const octans_hid_info_t *info,
     /* #138: on an anonymous 06-only endpoint even the first write can flash.
      * Retain active polling for other report IDs and proven battery replies. */
     if (!anonymous_by_010c(info, all, count)) return 0;
+    /* This exact revision was verified live and is the only anonymous case allowed to start active polling. */
+    if (is_aula_f99_1401_iface(info)) return 0;
     octans_hid_dev_t dev;
     if (octans_hid_open(info->path, 0, 0, &dev) < 0) return 1;
     uint8_t ids[8], buf[520];
@@ -8004,10 +8068,15 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_system_exclusive || info->output_len < 64u || info->input_len < 10u)) {
         return 0;
     }
-    if (e->variant == VAR_KB_MCHOSE_BY &&
-        (info->is_bluetooth ||
-         ((e->flags & PROTO_F_WIRED) && is_bytech_wired_no_power_010c(info)))) {
-        return 0;
+    if (e->variant == VAR_KB_MCHOSE_BY) {
+        const int f99_bt_row = octans_dec16(e->pid, 2u) == 0xFA08u && e->tx == TX_OUTPUT_INTR &&
+                              e->conn == OCTANS_CONN_BLUETOOTH;
+        if (f99_bt_row) {
+            if (!is_aula_f99_bt_iface(info)) return 0;
+        } else if (info->is_bluetooth ||
+                   ((e->flags & PROTO_F_WIRED) && is_bytech_wired_no_power_010c(info))) {
+            return 0;
+        }
     }
     if (e->variant == VAR_KB_TOGAR_T9 &&
         (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 520u ||
@@ -8534,6 +8603,18 @@ static void init_reading_from_entry(const proto_entry_t *e,
                      (unsigned long long)octans_history_view(info->group_key));
         else
             snprintf(r->stable_id, sizeof(r->stable_id), "%04x:%s", info->vid, info->group_key);
+    }
+    if (e->variant == VAR_KB_MCHOSE_BY && is_aula_f99_1401_iface(info)) {
+        wcscpy(r->brand, L"AULA");
+        wcscpy(r->name, L"AULA F99");
+        /* A removed cable must not remain as a five-minute wired sleeping ghost. */
+        r->drop_when_missing = 1;
+    }
+    if (is_aula_f99_bt_iface(info)) {
+        wcscpy(r->brand, L"AULA");
+        wcscpy(r->name, L"AULA F99");
+        /* HID Bluetooth presence is the live gate; drop promptly when the link goes away. */
+        r->drop_when_missing = 1;
     }
     if (e->variant == VAR_INDEP_INPHIC_BYKC && !_wcsicmp(info->manufacturer,L"HS6219")) {
         wcscpy(r->name,L"BYKC Wireless Receiver");
@@ -11782,7 +11863,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 if (n >= 4 && octans_proto_parse_keyboard(resp, (size_t)n, var, 0u, out)) { ok = 1; }
             }
         } else if ((e->variant == VAR_KB_TOGAR_T9 && dev.feature_len == 520u) ||
-                   (e->variant == VAR_KB_MCHOSE_BY && !info->is_bluetooth &&
+                   (e->variant == VAR_KB_MCHOSE_BY && (!info->is_bluetooth || is_aula_f99_bt_iface(info)) &&
                     (is_mchose_by_exact_pid(info->vid, info->pid) ||
                      is_mchose_by_kb_name(info->product) ||
                      ((info->vid == 0x3837u || info->vid == 0x41E4u) &&
@@ -11811,9 +11892,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 /* Match official RK V4.6 CDevG5KB::ReadPower timing & 3x SetFeature retry loop. */
                 for (size_t ri = 0; ri < try_cnt && !ok; ++ri) {
                     size_t flen = (dev.feature_len <= sizeof(by_req)) ? dev.feature_len : 520u;
-                    memset(by_req, 0, flen);
-                    by_req[0] = try_rids[ri];
-                    by_req[1] = 0x87u; by_req[4] = 0x01u; by_req[6] = 0x02u;
+                    octans_proto_build_mchose_by_wired(try_rids[ri], by_req);
                     Sleep(25);
                     int sent = 0;
                     for (int sa = 0; sa < 3; ++sa) {
@@ -11839,32 +11918,38 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 /* Try standard BY/Bytech916/CDev3632 (13 4A 01 ... 5E) and khub916 (13 4A 01 ... [8]=5E).
                  * Skip the malformed khub916 command on 3554:FA09 (drops KZZI K98 RF link) and only
                  * send LEOBOG (13 CA ... DD) when the product explicitly identifies LEOBOG. */
+                const int bt_f99 = info->is_bluetooth && is_aula_f99_bt_iface(info);
                 uint8_t by_cmds[3][20];
                 size_t ncmds = 0u;
                 octans_proto_build_mchose_by_wireless(by_cmds[ncmds++]);
                 /* M HUB uses only the checksum at byte 19, including FF04-only G87. */
-                if (!(info->vid == 0x3554u && info->pid == 0xFA09u) &&
+                if (!bt_f99 && !(info->vid == 0x3554u && info->pid == 0xFA09u) &&
                     !(info->vid == 0x41E4u && info->pid == 0x2001u)) {
                     memset(by_cmds[ncmds], 0, 20u);
                     by_cmds[ncmds][0] = 0x13u; by_cmds[ncmds][1] = 0x4Au;
                     by_cmds[ncmds][2] = 0x01u; by_cmds[ncmds][8] = 0x5Eu;
                     ++ncmds;
                 }
-                if (wstr_contains_ascii_nocase(info->product, "LEOBOG")) {
+                if (!bt_f99 && wstr_contains_ascii_nocase(info->product, "LEOBOG")) {
                     octans_proto_build_leobog_20b(by_cmds[ncmds++]);
                 }
                 /* KZZI V2.6 type-1 sends by 20-byte overlapped WriteFile
                  * (DeviceDriver.exe 0x40de50 -> 0x40da80 -> 0x40e0f0).
                  * A timeout must not resend via the control endpoint. */
-                const int cx_interrupt_only = octans_proto_cx_fa09_uses_interrupt_write(info);
+                /* Bluetooth F99 answered one interrupt WriteFile directly; never duplicate over control. */
+                const int cx_interrupt_only = bt_f99 || octans_proto_cx_fa09_uses_interrupt_write(info);
                 for (size_t ci = 0; ci < ncmds && !ok; ++ci) {
                     int sent = cx_interrupt_only
                         ? octans_hid_write_output_intr_timed(&dev, by_cmds[ci], 20u, 500u)
                         : hid_write_intr_or_out(&dev, by_cmds[ci], 20u);
                     if (sent == 0) {
                         for (int a = 0; a < 5; ++a) {
-                            int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
-                            if (n >= 7 && octans_proto_parse_mchose_by(resp, (size_t)n, 0, out)) {
+                            /* Bluetooth reply may be delayed by radio scheduling; keep a wider bounded read window. */
+                            int n = octans_hid_read_input(&dev, resp, sizeof(resp), bt_f99 ? 500u : 200u);
+                            int parsed = bt_f99
+                                ? (n == 20 && octans_proto_parse_aula_f99_bt(resp, (size_t)n, out))
+                                : (n >= 7 && octans_proto_parse_mchose_by(resp, (size_t)n, 0, out));
+                            if (parsed) {
                                 ok = 1;
                                 break;
                             }

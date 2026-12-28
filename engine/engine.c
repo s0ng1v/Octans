@@ -445,7 +445,7 @@ octans_engine_t *octans_engine_create(const octans_config_t *cfg) {
     load_persisted_aliases(eng);
     load_user_rules(eng);
     if (eng->cfg.ui_notify) octans_history_load(&eng->history, eng->ini_path);
-    eng->poll_mutex = CreateMutexW(NULL, FALSE, L"Local\\OctansHidPollMutex");
+    eng->poll_mutex = octans_hid_open_poll_mutex(L"Local\\OctansHidPollMutex");
     return eng;
 }
 

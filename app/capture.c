@@ -989,7 +989,7 @@ DWORD WINAPI octans_capture_run(void *arg) {
     if (!c) goto done;
     c->job = job;
     c->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-    c->mutex = CreateMutexW(NULL, FALSE, L"Local\\OctansHidPollMutex");
+    c->mutex = octans_hid_open_poll_mutex(L"Local\\OctansHidPollMutex");
     if (!c->stop) goto cleanup;
     ULONGLONG due = 0;
     static const char *const stages[] = {"", "refresh", "baseline", "power_off", "power_on",
