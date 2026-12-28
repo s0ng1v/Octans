@@ -280,6 +280,10 @@ typedef enum octans_proto_variant {
     VAR_INDEP_ZD_ULTIMATE,
     VAR_RAZER_NARI_ULTIMATE,
     VAR_INDEP_MELGEEK_MADE90,
+    /* RK R75 Pro 2.4G (342D:E487, Hangsheng dongle): VIA firmware answers every GET except the
+     * battery value (08 00 07 -> id_unhandled). Only the read-only protocol-version handshake
+     * proves the keyboard is linked; no percentage is ever produced. */
+    VAR_KB_RK_VIA_NOBATT,
     OCTANS_VARIANT_COUNT /* Append variants above this sentinel. */
 } octans_proto_variant_t;
 
@@ -2109,6 +2113,12 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("EWEADN", "EWEADN Smart875 (Wired)", 0x0C45, 0x8006, 0xFF68, 0x0061, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_WIRED, FAM_KEYBOARD, VAR_KB_EWEADN_S875,
      TX_OUTPUT_INTR, 0x00, 65, 0x55, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_WIRED),
+    /* RK R75 Pro 2.4G receiver "RK2.4G Dongle" (Hangsheng, 342D:E487 rev 2004). Verified on hardware:
+     * VIA protocol v12; 08 00 07 (battery) and AA 10 18 both return id_unhandled (FF). The exact row
+     * must precede the VIA wildcard so the generic 08 00 07 poll is never sent to this receiver. */
+    OCTANS_PROTO("Royal Kludge", "RK R75 Pro", 0x342D, 0xE487, 0xFF60, 0x0061, -1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_RK_VIA_NOBATT,
+     TX_OUTPUT_REPORT, 0x00, 33, 0x01, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
     OCTANS_PROTO("VIA/QMK", "VIA Custom Battery Keyboard", 0xFFFF, 0xFFFF, 0xFF60, 0x0061, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_VIA_RAW,
      TX_OUTPUT_REPORT, 0x00, 33, 0x08, CURVE_NONE, PROTO_F_DRAIN_FIRST),

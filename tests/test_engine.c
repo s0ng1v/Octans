@@ -16842,6 +16842,90 @@ static void test_rose_budsfeel(void) {
     }
 }
 
+/* RK R75 Pro 2.4G (342D:E487, Hangsheng "RK2.4G Dongle", MI_02 FF60:0061 33B).
+ * Hardware 2026-12-29: VIA protocol v12. Every battery GET is id_unhandled (FF):
+ *   08 00 07 -> 00 FF 00 07 00.. ; AA 10 18 -> 00 FF 10 18 00..
+ * The receiver pushes nothing while idle (60 s passive listen = 0 frames) and drops off
+ * USB when the keyboard is switched off. Only the read-only protocol-version handshake
+ * (01 -> 01 00 0C) proves the link, so this row must never yield a percentage. */
+static void test_rk_r75_pro_via_no_battery(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x342Du; info.pid = 0xE487u; info.usage_page = 0xFF60u; info.usage = 0x0061u;
+    info.interface_num = 2; info.input_len = 33u; info.output_len = 33u;
+    wcscpy(info.manufacturer, L"Hangsheng"); wcscpy(info.product, L"RK2.4G Dongle");
+
+    /* 1. Exact row wins over the VIA wildcard. */
+    ASSERT_EQ_INT((int)VAR_KB_RK_VIA_NOBATT, first_matching_variant_info(&info));
+    ASSERT_EQ_INT((int)VAR_KB_RK_VIA_NOBATT,
+                  first_matching_variant(0x342Du, 0xE487u, 0xFF60u, 0x0061u, -1));
+
+    /* 2. Wildcard (VIA / broad-scan) rows are refused for this receiver. */
+    size_t i;
+    for (i = 0; i < g_protocols_count; ++i) {
+        if (octans_dec16(g_protocols[i].pid, 2u) != 0xFFFFu) continue;
+        ASSERT_TRUE(!octans_proto_matches_iface(&g_protocols[i], &info));
+    }
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x342Du, 0xE487u));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+
+    /* 3. Same-VID neighbours keep their own rows (Red Square is product-guarded on "RSQ"). */
+    octans_hid_info_t rs = info; rs.pid = 0xE411u; wcscpy(rs.product, L"RSQ Alumix TKL 2.4G");
+    ASSERT_EQ_INT((int)VAR_KB_REDSQUARE, first_matching_variant_info(&rs));
+    ASSERT_EQ_INT(0, octans_proto_skip_generic(0x342Du, 0xE411u));
+    ASSERT_TRUE(!octans_proto_skip_generic_iface(&rs));
+    octans_hid_info_t dg = info; dg.pid = 0x1234u; dg.usage_page = 0xFF55u; dg.usage = 0u;
+    ASSERT_EQ_INT((int)VAR_KB_DURGOD_3123, first_matching_variant_info(&dg));
+    ASSERT_EQ_INT(0, octans_proto_skip_generic(0x342Du, 0x1234u));
+
+    /* 4. Builder: 33 bytes, report ID 0, VIA id_get_protocol_version, nothing else. */
+    uint8_t req[33];
+    octans_proto_build_via_protocol_version(req);
+    ASSERT_EQ_INT(0x00, req[0]);
+    ASSERT_EQ_INT(0x01, req[1]);
+    for (i = 2; i < sizeof(req); ++i) ASSERT_EQ_INT(0, req[i]);
+    uint8_t via_batt[33];
+    octans_proto_build_via_battery(via_batt);
+    ASSERT_EQ_INT(0x08, via_batt[1]);
+    ASSERT_EQ_INT(0x07, via_batt[3]);
+
+    /* 5. Real captured reply -> link online, no percentage, unknown power. */
+    octans_proto_reading_t r;
+    static const uint8_t real_ver[33] = { 0x00u, 0x01u, 0x00u, 0x0Cu };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_via_protocol_version(real_ver, sizeof(real_ver), &r));
+    ASSERT_EQ_INT(1, r.link_online);
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_keyboard(real_ver, sizeof(real_ver),
+                                                  VAR_KB_RK_VIA_NOBATT, 0u, &r));
+    ASSERT_EQ_INT(1, r.link_online);
+    ASSERT_EQ_INT(-1, r.battery_percent);
+
+    /* 6. Rejections (all real frames from this receiver): id_unhandled for 08 00 07,
+     *    Hangsheng NACK for AA 10 18, unsolicited reconnect push, all-zero, bad version. */
+    static const uint8_t nack_via[33]  = { 0x00u, 0xFFu, 0x00u, 0x07u };
+    static const uint8_t nack_aa[33]   = { 0x00u, 0xFFu, 0x10u, 0x18u };
+    static const uint8_t push_reconn[33] = { 0x00u, 0xFFu, 0x10u, 0x18u, 0, 0, 0, 1u };
+    static const uint8_t zeros[33]     = { 0u };
+    static const uint8_t ver_zero[33]  = { 0x00u, 0x01u, 0x00u, 0x00u };
+    static const uint8_t ver_hi[33]    = { 0x00u, 0x01u, 0x00u, 0x21u };
+    static const uint8_t wrong_cmd[33] = { 0x00u, 0x02u, 0x01u, 0x00u, 0x86u, 0x4Fu, 0xD8u };
+    const uint8_t *bad[] = { nack_via, nack_aa, push_reconn, zeros, ver_zero, ver_hi, wrong_cmd };
+    for (i = 0; i < ARRAYSIZE(bad); ++i) {
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_via_protocol_version(bad[i], 33u, &r));
+        ASSERT_EQ_INT(0, r.link_online);
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_keyboard(bad[i], 33u, VAR_KB_RK_VIA_NOBATT, 0u, &r));
+    }
+    /* Short buffer. */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_via_protocol_version(real_ver, 3u, &r));
+}
+
 int main(void) {
     test_rose_budsfeel();
     test_rapoo_nordic_routes();
@@ -17011,6 +17095,7 @@ int main(void) {
     test_vxe_r1_wireless_wired_and_merge();
     test_round_20261224_fixes_and_adaptations();
     test_round_20261225_driver_adaptations();
+    test_rk_r75_pro_via_no_battery();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

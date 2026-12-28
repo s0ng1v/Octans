@@ -1763,6 +1763,27 @@ void octans_proto_build_via_battery(uint8_t out33[33]) {
     out33[3] = 0x07u; /* value 7 = battery */
 }
 
+/* RK R75 Pro: VIA id_get_protocol_version is the one read-only GET the stock web driver
+ * always issues first. It proves the keyboard is linked without touching any setting. */
+void octans_proto_build_via_protocol_version(uint8_t out33[33]) {
+    memset(out33, 0, 33);
+    out33[0] = 0x00u;
+    out33[1] = 0x01u;
+}
+
+int octans_proto_parse_via_protocol_version(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 4u) return 0;
+    size_t o = (buf[0] == 0x00u && len >= 33u && buf[1] == 0x01u) ? 1u : 0u;
+    /* Echoed command id + 2-byte version (R75 Pro: 01 00 0C). id_unhandled (FF) and the
+     * all-zero AA/FF NACK frames must never read as "online". */
+    if (buf[o] != 0x01u || buf[o + 1u] != 0x00u || buf[o + 2u] == 0u || buf[o + 2u] > 0x20u) return 0;
+    out->battery_percent = -1;
+    out->power_state = OCTANS_PWR_UNKNOWN;
+    out->link_online = 1;
+    out->valid = 0;
+    return 1;
+}
+
 void octans_proto_build_semico_aa55(uint8_t cmd, int with_report_id, uint8_t *out_buf, size_t len) {
     if (!out_buf || len < 6u) return;
     memset(out_buf, 0, len);
@@ -1879,6 +1900,10 @@ int octans_proto_parse_keyboard(const uint8_t *buf,
 
     if (var == VAR_KB_EWEADN_S875) {
         return octans_proto_parse_eweadn_s875(buf, len, out);
+    }
+
+    if (var == VAR_KB_RK_VIA_NOBATT) {
+        return octans_proto_parse_via_protocol_version(buf, len, out);
     }
 
     if (var == VAR_KB_CHERRY_EVISION && len >= 10u) {
@@ -7053,6 +7078,10 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
      * R20 receiver that stays online with identity-only pushes while charging/offline.
      * Neither may receive a generic wildcard probe (shared-vendor collision rule). */
     if (vid == 0x4131u) return pid == 0x830Au || pid == 0x8008u || pid == 0x3519u;
+    /* RK R75 Pro (342D:E487, Hangsheng "RK2.4G Dongle"): the VIA firmware answers
+     * id_unhandled for every battery GET and the receiver never pushes a level. Keep the
+     * exact handshake row and stop the VIA wildcard / broad scan from probing it. */
+    if (vid == 0x342Du && pid == 0xE487u) return 1;
     if (vid != 0x258Au) return 0;
     /* RK's CDevRKKB revisions expose no vendor battery getter. R98-RGB2.0 uses CDevG5KB. */
     switch (pid) {
@@ -11939,6 +11968,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_KB_VIA_RAW && dev.output_len >= 32) {
             size_t len = dev.output_len >= 33 ? 33u : 32u;
             octans_proto_build_via_battery(req);
+            ok = send_and_read_loop(&dev, 0, req, len, 2, 150u, wrap_parse_family, (void *)e, out);
+        } else if (e->variant == VAR_KB_RK_VIA_NOBATT && dev.output_len >= 32u) {
+            /* Read-only VIA protocol-version handshake; never a battery query. */
+            size_t len = dev.output_len >= 33 ? 33u : 32u;
+            octans_proto_build_via_protocol_version(req);
             ok = send_and_read_loop(&dev, 0, req, len, 2, 150u, wrap_parse_family, (void *)e, out);
         } else if (e->variant == VAR_KB_ATK_HFD && dev.output_len >= 32u && dev.can_read) {
             static const uint8_t enc_hfd[3] = { OCTANS_ENC8(0x02, 100), OCTANS_ENC8(0x96, 101), OCTANS_ENC8(0x24, 102) };
