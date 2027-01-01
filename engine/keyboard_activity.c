@@ -4,6 +4,7 @@
 #include "family_request.h"
 #include "../core/hotplug.h"
 #include <string.h>
+#include <wchar.h>
 
 typedef struct {
     uint64_t path, last_ms;
@@ -17,6 +18,24 @@ static size_t used;
 static int registered;
 
 void octans_kbd_activity_attach(HWND window) { host = window; }
+
+/* HID enumeration and Raw Input can expose different interface classes for
+ * the same keyboard. Keep the entire instance (including MI and collection),
+ * ignoring only known keyboard suffixes. Hotplug still needs full paths. */
+uint64_t octans_kbd_activity_path_key(const wchar_t *path) {
+    const wchar_t *suffix = wcsrchr(path, L'#');
+    wchar_t instance[512];
+    if (suffix && suffix != path && (size_t)(suffix - path) < ARRAYSIZE(instance) &&
+        (!_wcsicmp(suffix, L"#{4d1e55b2-f16f-11cf-88cb-001111000030}\\kbd") ||
+         !_wcsicmp(suffix, L"#{4d1e55b2-f16f-11cf-88cb-001111000030}") ||
+         !_wcsicmp(suffix, L"#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"))) {
+        size_t n = (size_t)(suffix - path);
+        wmemcpy(instance, path, n);
+        instance[n] = 0;
+        return octans_hotplug_path_key(instance);
+    }
+    return octans_hotplug_path_key(path);
+}
 
 void octans_kbd_activity_sync(const octans_hid_info_t *all, size_t count, const uint8_t *added) {
     keyboard_source_t next[ARRAYSIZE(sources)];
@@ -38,7 +57,7 @@ void octans_kbd_activity_sync(const octans_hid_info_t *all, size_t count, const 
             if (kb->usage_page != 1 || kb->usage != 6 || !kb->path[0] ||
                 kb->vid != rx->vid || kb->pid != rx->pid ||
                 strcmp(rx->group_key, kb->group_key)) continue;
-            next[n].path = octans_hotplug_path_key(kb->path);
+            next[n].path = octans_kbd_activity_path_key(kb->path);
             next[n].last_ms = added && added[i] ? UINT64_MAX : 0;
             strcpy(next[n++].group, rx->group_key);
         }
@@ -101,7 +120,7 @@ void octans_kbd_activity_input(HRAWINPUT input) {
         UINT n = GetRawInputDeviceInfoW(header.hDevice, RIDI_DEVICENAME, name, &chars);
         if (!n || n >= ARRAYSIZE(name)) return;
         name[n] = 0;
-        last_key = octans_hotplug_path_key(name);
+        last_key = octans_kbd_activity_path_key(name);
         last_device = header.hDevice;
     }
     octans_kbd_activity_note(last_key, GetTickCount64());

@@ -10,6 +10,7 @@ void octans_kbd_activity_attach(HWND window);
 void octans_kbd_activity_sync(const octans_hid_info_t *all, size_t count, const uint8_t *added);
 void octans_kbd_activity_input(HRAWINPUT input);
 void octans_kbd_activity_forget_handle(void);
+uint64_t octans_kbd_activity_path_key(const wchar_t *path);
 void octans_kbd_activity_note(uint64_t path_key, uint64_t now_ms);
 int octans_kbd_activity_quiet(const char *group, uint64_t now_ms);
 
