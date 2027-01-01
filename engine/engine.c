@@ -101,6 +101,7 @@ struct octans_engine {
     uint64_t metadata_retry_ms;
     uint64_t startup_miss[OCTANS_MAX_DEVICES];
     size_t startup_miss_count;
+    uint64_t qingyu_retry_group, qingyu_retry_until;
     SRWLOCK arrival_lock;
     uint64_t arrivals[OCTANS_MAX_HID_IFACES];
     size_t arrival_count;
@@ -1632,7 +1633,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                                                      GetTickCount64() >= eng->metadata_retry_ms)) ||
                           (reason == POLL_RECHECK && m600_waiting_for_iface(eng));
     const int retry_missing = reason == POLL_RECHECK && eng->startup_miss_count;
-    if (!enumerate && reason == POLL_RECHECK && !retry_missing) {
+    /* The worker uses a full scan instead of POLL_RECHECK if no device responded. */
+    const uint64_t qy_retry = !manual && (full || reason == POLL_RECHECK) &&
+        GetTickCount64() <= eng->qingyu_retry_until ? eng->qingyu_retry_group : 0;
+    if (!enumerate && reason == POLL_RECHECK && !retry_missing && !qy_retry) {
         if (eng->poll_mutex) ReleaseMutex(eng->poll_mutex);
         return OCTANS_OK;
     }
@@ -1775,6 +1779,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     for (size_t i = 0; i < eng->iface_count; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
         query[i] = discovery_due || added[i] || octans_proto_is_barracuda_dongle(info);
+        const int retry_qy = qy_retry && info->vid == 0x05AC && info->pid == 0x024F &&
+                             octans_history_view(info->group_key) == qy_retry;
+        if (retry_qy) query[i] = 1;
         if (retry_missing && !query[i]) {
             uint64_t group = octans_history_view(info->group_key);
             for (size_t k = 0; k < eng->startup_miss_count; ++k)
@@ -1819,7 +1826,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         /* #239: skip the whole physical receiver before any saved rule,
          * built-in or broad scan. Startup, actual insertion and manual
          * refresh still get a live query, even after a missed first read. */
-        if (!manual && !is_initial_poll && !added[i] &&
+        if (!manual && !is_initial_poll && !added[i] && !retry_qy &&
             octans_proto_is_write_wake_receiver(info) &&
             octans_kbd_activity_quiet(info->group_key, poll_now_ms)) {
             for (size_t k = 0; k < eng->iface_count; ++k)
@@ -1886,6 +1893,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
 
     if (scan_invalid(eng)) goto interrupted;
     /* Priority 0: Manual user rules from devices.ini (auto rules run after built-in tables) */
+    if (qy_retry) {
+        for (size_t i = 0; i < eng->iface_count; ++i)
+            if (octans_history_view(eng->ifaces[i].group_key) == qy_retry)
+                octans_broad_cache_forget(&eng->broad_cache, eng->ifaces[i].group_key);
+    }
     poll_user_rules_pass(eng, modes, 0, is_initial_poll, group_hit, readings, &rcount);
 
     /* First-generation INZONE receivers expose multiple HID collections and
@@ -2587,6 +2599,23 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             eng->topology[i].signature = signatures[i];
         }
         octans_history_begin(&eng->history, eng->ifaces, eng->iface_count);
+    }
+    /* Only a missed first sample can arm one short-lived retry. Never turn
+     * an absent keyboard into a periodic wake-up source. */
+    if (manual || qy_retry || now_ms > eng->qingyu_retry_until) eng->qingyu_retry_group = 0;
+    if (is_initial_poll && !manual) {
+        for (size_t i = 0; i < eng->iface_count; ++i) {
+            const octans_hid_info_t *h = &eng->ifaces[i];
+            if (h->vid != 0x05AC || h->pid != 0x024F || !octans_proto_is_write_wake_receiver(h) ||
+                _wcsicmp(h->product, L"2.4G Wireless Receiver")) continue;
+            size_t r = 0;
+            while (r < rcount && (strcmp(readings[r].poll_group, h->group_key) ||
+                   !readings[r].valid || readings[r].battery_percent < 0)) ++r;
+            if (r == rcount) {
+                eng->qingyu_retry_group = octans_history_view(h->group_key);
+                eng->qingyu_retry_until = GetTickCount64() + 8000u;
+            }
+        }
     }
     eng->initial_poll_done = 1;
     if (!eng->incomplete && pending.count && !scan_invalid(eng) &&

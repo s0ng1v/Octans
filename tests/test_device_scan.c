@@ -3917,9 +3917,13 @@ static void test_qingyu_idle(const wchar_t *product) {
         .group_key="qingyu"};
     wcscpy(devices[0].product,product);
     devices[1] = (octans_hid_info_t){.vid=0x05AC,.pid=0x024F,.usage_page=1,.usage=6,
-        .path=L"keys",.group_key="qingyu",.is_system_exclusive=1};
+        .path=L"\\\\?\\hid#vid_05ac&pid_024f&mi_02&col01#8&11112222&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}\\kbd",
+        .group_key="qingyu",.is_system_exclusive=1};
+    const wchar_t *raw = L"\\\\?\\HID#VID_05AC&PID_024F&MI_02&Col01#8&11112222&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+    const wchar_t *other = L"\\\\?\\HID#VID_05AC&PID_024F&MI_02&Col01#8&33334444&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
     devices[2] = (octans_hid_info_t){.vid=0x05AC,.pid=0x024F,.usage_page=0xFF59,.usage=0x61,
         .interface_num=4,.input_len=65,.output_len=65,.path=L"aux",.group_key="qingyu"};
+    scan_time = 1000000;
     present = 3;
     replay = 0;
     mouse = first = second = -1;
@@ -3928,24 +3932,55 @@ static void test_qingyu_idle(const wchar_t *product) {
     qy_level = -1;
     CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
     qy_level = 51;
-    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
-    CHECK(!octans_engine_poll(eng, 1) && qy_queries == 2);
+    int local = !wcscmp(product, L"2.4G Wireless Receiver");
+    if (local) {
+        CHECK(!octans_engine_discover(eng, 1) && qy_queries == 2);
+        CHECK(!octans_engine_discover(eng, 1) && qy_queries == 2);
+    } else {
+        CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
+        CHECK(!octans_engine_poll(eng, 1) && qy_queries == 2);
+    }
     CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 51);
     uint64_t stamp = v.updated_ms;
     qy_level = 42;
-    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 2);
+    octans_kbd_activity_note(octans_kbd_activity_path_key(other), scan_time);
+    scan_time += 15000;
+    CHECK(!octans_engine_poll_background(eng, 0) && qy_queries == 2);
     CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.cached_reading &&
           v.updated_ms == stamp && v.battery_percent == 51);
-    octans_kbd_activity_note(octans_hotplug_path_key(L"keys"), GetTickCount64());
-    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 3);
+    octans_kbd_activity_note(octans_kbd_activity_path_key(raw), scan_time);
+    scan_time += 15000;
+    CHECK(!octans_engine_poll_background(eng, 0) && qy_queries == 3);
     CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && !v.cached_reading && v.battery_percent == 42);
+    stamp = v.updated_ms;
+    CHECK(stamp == scan_time);
+    scan_time += 15000;
+    qy_level = 39;
+    CHECK(!octans_engine_poll_background(eng, 0) && qy_queries == 3);
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.cached_reading &&
+          v.updated_ms == stamp && v.battery_percent == 42);
+    CHECK(!octans_engine_poll(eng, 1) && qy_queries == 4);
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && !v.cached_reading && v.battery_percent == 39);
     present = 0;
     CHECK(!octans_engine_poll_background(eng, 1));
     present = 3;
-    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 4);
-    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 4);
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 5);
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 5);
     octans_engine_destroy(eng);
+    if (local) {
+        for (int miss = 0; miss <= 1; ++miss) {
+            eng = octans_engine_create(NULL);
+            qy_queries = 0;
+            qy_level = miss ? -1 : 60;
+            CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
+            CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1 + miss);
+            CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1 + miss);
+            CHECK(!octans_engine_discover(eng, 1) && qy_queries == 1 + miss);
+            octans_engine_destroy(eng);
+        }
+    }
     octans_kbd_activity_sync(NULL, 0, NULL);
+    scan_time = 0;
     qy_level = 0;
     memcpy(devices, original, sizeof(devices));
 }
