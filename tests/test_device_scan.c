@@ -3928,8 +3928,14 @@ static void test_qingyu_idle(const wchar_t *product) {
     qy_level = -1;
     CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
     qy_level = 51;
-    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
-    CHECK(!octans_engine_poll(eng, 1) && qy_queries == 2);
+    int local = !wcscmp(product, L"2.4G Wireless Receiver");
+    if (local) {
+        CHECK(!octans_engine_discover(eng, 1) && qy_queries == 2);
+        CHECK(!octans_engine_discover(eng, 1) && qy_queries == 2);
+    } else {
+        CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
+        CHECK(!octans_engine_poll(eng, 1) && qy_queries == 2);
+    }
     CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 51);
     uint64_t stamp = v.updated_ms;
     qy_level = 42;
@@ -3939,12 +3945,32 @@ static void test_qingyu_idle(const wchar_t *product) {
     octans_kbd_activity_note(octans_hotplug_path_key(L"keys"), GetTickCount64());
     CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 3);
     CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && !v.cached_reading && v.battery_percent == 42);
+    stamp = v.updated_ms;
+    octans_kbd_activity_note(octans_hotplug_path_key(L"keys"), GetTickCount64() - 30000u);
+    qy_level = 39;
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 3);
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.cached_reading &&
+          v.updated_ms == stamp && v.battery_percent == 42);
+    CHECK(!octans_engine_poll(eng, 1) && qy_queries == 4);
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && !v.cached_reading && v.battery_percent == 39);
     present = 0;
     CHECK(!octans_engine_poll_background(eng, 1));
     present = 3;
-    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 4);
-    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 4);
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 5);
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 5);
     octans_engine_destroy(eng);
+    if (local) {
+        for (int miss = 0; miss <= 1; ++miss) {
+            eng = octans_engine_create(NULL);
+            qy_queries = 0;
+            qy_level = miss ? -1 : 60;
+            CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
+            CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1 + miss);
+            CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1 + miss);
+            CHECK(!octans_engine_discover(eng, 1) && qy_queries == 1 + miss);
+            octans_engine_destroy(eng);
+        }
+    }
     octans_kbd_activity_sync(NULL, 0, NULL);
     qy_level = 0;
     memcpy(devices, original, sizeof(devices));
