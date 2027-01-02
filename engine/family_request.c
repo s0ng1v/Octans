@@ -1660,7 +1660,8 @@ int octans_proto_parse_eweadn(const uint8_t *buf, size_t len, octans_proto_readi
     }
     if (d[0] == 0xC1u && n >= 4u && d[2] <= 100u && d[2] > 0u) {
         out->battery_percent = (int8_t)d[2];
-        out->power_state = d[3] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+        out->power_state = d[3] ? ((d[3] == 2u) ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                                : OCTANS_PWR_DISCHARGING;
         out->valid = 1;
         return 1;
     }
@@ -1677,7 +1678,9 @@ int octans_proto_parse_eweadn(const uint8_t *buf, size_t len, octans_proto_readi
         return 1;
     }
     out->battery_percent = (int8_t)d[13];
-    out->power_state = d[12] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    /* charge_flag: 1 = charging, 2 = full (hardware LED green, captured 2027-01-01), 0 = discharging. */
+    out->power_state = d[12] ? ((d[12] == 2u) ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                             : OCTANS_PWR_DISCHARGING;
     out->valid = 1;
     if (out_dev_id) {
         size_t k = 0;
@@ -1687,6 +1690,25 @@ int octans_proto_parse_eweadn(const uint8_t *buf, size_t len, octans_proto_readi
         out_dev_id[k] = '\0';
     }
     return 1;
+}
+
+/* Commands a VAR_EWEADN_0X30 collection may be sent, in order (returns 1 or 2).
+ * VK M3 Lite wired firmware (248A:5D2E MI_02 0001:0000) stops answering 0x10 after a single
+ * 0x30 query until USB replug (probe 2027-01-01), so that one collection gets 0x10 only. */
+int octans_proto_eweadn_query_cmds(const proto_entry_t *e, const octans_hid_info_t *info,
+                                   uint8_t out_cmds[2]) {
+    if (!e || !info || !out_cmds) return 0;
+    if ((e->flags & PROTO_F_WIRED) && info->vid == 0x248Au && info->pid == 0x5D2Eu &&
+        info->usage_page == 0x0001u && info->usage == 0x0000u) {
+        out_cmds[0] = 0x10u;
+        return 1;
+    }
+    if (info->vid == 0x249Au || info->vid == 0x248Au) {
+        out_cmds[0] = 0x10u; out_cmds[1] = 0x30u;
+    } else {
+        out_cmds[0] = 0x30u; out_cmds[1] = 0x10u;
+    }
+    return 2;
 }
 
 int octans_proto_parse_ajazz_0x10(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
@@ -8057,6 +8079,20 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u ||
          info->output_len != 64u)) return 0;
     if (e->variant == VAR_INDEP_AJAZZ_NEARLINK && info->interface_num != 1) return 0;
+    /* 248A:5D2E is shared by AJAZZ AJ179 V2 MAX (wired), LEOBOG GM2 (wired) and Valkyrie
+     * VK M3 lite (wired; VK M3 Series config.xml maps "VK M3 lite" USB 248A:5D2E MI_02).
+     * The rev 0317 MI_02 0001:0000 33B collection answers the family-12 0x10 exchange
+     * (M220 / charge flag / level), not the AJAZZ 0x10 query, so this wildcard usage row
+     * must not claim a product that identifies itself as VK M3*. */
+    if (e->variant == VAR_AJAZZ_0X10 && info->vid == 0x248Au && info->pid == 0x5D2Eu &&
+        !info->is_bluetooth && wstr_contains_ascii_nocase(info->product, "VK M3")) return 0;
+    /* The Valkyrie wired row owns only the verified VK M3 lite MI_02 0001:0000 33B collection. */
+    if (e->variant == VAR_EWEADN_0X30 && (e->flags & PROTO_F_WIRED) && up == 0x0001u &&
+        info->vid == 0x248Au && info->pid == 0x5D2Eu) {
+        return !info->is_bluetooth && !info->is_system_exclusive && info->usage == 0x0000u &&
+               info->interface_num == 2 && info->input_len == 33u && info->output_len == 33u &&
+               info->feature_len == 0u && wstr_contains_ascii_nocase(info->product, "VK M3 lite");
+    }
     if (e->variant == VAR_INDEP_AKG_N9 &&
         (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 3 ||
          info->input_len < 62u || info->output_len < 62u)) return 0;
@@ -12022,13 +12058,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             ok = hid_query_out_parse(&dev, req, olen, 4, 180u, 40, octans_proto_parse_ajazz_mkbms, out);
         } else if (e->variant == VAR_EWEADN_0X30 && dev.output_len >= 32u) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 33u;
-            uint8_t cmds[2];
-            if (info->vid == 0x249Au || info->vid == 0x248Au) {
-                cmds[0] = 0x10u; cmds[1] = 0x30u;
-            } else {
-                cmds[0] = 0x30u; cmds[1] = 0x10u;
-            }
-            for (int ci = 0; ci < 2 && !ok; ++ci) {
+            uint8_t cmds[2] = {0};
+            int ncmds = octans_proto_eweadn_query_cmds(e, info, cmds);
+            for (int ci = 0; ci < ncmds && !ok; ++ci) {
                 octans_proto_build_eweadn(cmds[ci], req);
                 const uint8_t *sptr = (olen == 32u) ? (req + 1) : req;
                 ok = hid_query_out_ctx(&dev, sptr, olen, 5, 160u, -1, wrap_parse_eweadn, NULL, out);

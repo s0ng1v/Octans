@@ -1697,6 +1697,13 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Valkyrie", "VK M3 Lite", 0x249A, 0x5C2F, 0x0001, 0x0000, 2,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_AJAZZ, VAR_EWEADN_0X30,
      TX_OUTPUT_INTR, 0x00, 33, 0x10, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_RETRY2),
+    /* VK M3 Lite charging cable (config.xml USB 248A:5D2E MI_02, rev 0317). Probe evidence
+     * 2027-01-01: 0x10 answers in 1-2 ms with charge flag d[12]=1, level d[13], online d[14]=1;
+     * a 0x30 query silences this firmware until USB replug, so the runner sends 0x10 only. */
+    OCTANS_PROTO("Valkyrie", "VK M3 Lite (Wired)", 0x248A, 0x5D2E, 0x0001, 0x0000, 2,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_AJAZZ, VAR_EWEADN_0X30,
+     TX_OUTPUT_INTR, 0x00, 33, 0x10, CURVE_NONE,
+     PROTO_F_DRAIN_FIRST | PROTO_F_RETRY2 | PROTO_F_WIRED | PROTO_F_FORCE_NAME),
     OCTANS_PROTO("Valkyrie", "VK M3 Lite (Wired)", 0x248A, 0x5C2E, 0xFF01, 0x0010, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_AJAZZ, VAR_EWEADN_0X30,
      TX_OUTPUT_INTR, 0x00, 33, 0x10, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_WIRED),

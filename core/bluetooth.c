@@ -524,6 +524,7 @@ octans_device_kind_t octans_bt_infer_kind(const wchar_t *name,
             {L"l8 max", OCTANS_DEV_MOUSE}, {L"m720", OCTANS_DEV_MOUSE},
             {L"triathlon", OCTANS_DEV_MOUSE},
             {L"rsr5s", OCTANS_DEV_MOUSE}, /* JamesDonkey RSR5S advertises only "RSR5S" */
+            {L"vk m3", OCTANS_DEV_MOUSE}, /* Valkyrie VK M3 series (Lite/M3/Pro) BLE name */
             {L"鼠标", OCTANS_DEV_MOUSE},
             {L"keyboard", OCTANS_DEV_KEYBOARD}, {L"keychron", OCTANS_DEV_KEYBOARD},
             {L"mx keys", OCTANS_DEV_KEYBOARD}, {L"k380", OCTANS_DEV_KEYBOARD},

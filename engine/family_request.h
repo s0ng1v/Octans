@@ -155,6 +155,8 @@ int octans_proto_parse_rapoo(const uint8_t *buf,
 
 void octans_proto_build_eweadn(uint8_t cmd, uint8_t out33[33]);
 int octans_proto_parse_eweadn(const uint8_t *buf, size_t len, octans_proto_reading_t *out, char out_dev_id[8]);
+int octans_proto_eweadn_query_cmds(const proto_entry_t *e, const octans_hid_info_t *info,
+                                   uint8_t out_cmds[2]);
 int octans_proto_parse_ajazz_0x10(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_ajazz_0x05(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_ajazz_mkbms(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

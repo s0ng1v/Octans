@@ -451,6 +451,10 @@ octans_engine_t *octans_engine_create(const octans_config_t *cfg) {
 static uint32_t interval_for(const octans_engine_t *eng, const char *id) {
     for (size_t i = 0; i < eng->interval_count; ++i)
         if (!strcmp(eng->intervals[i].id, id)) return eng->intervals[i].interval_ms;
+    /* VK M3 Lite: keep a short poll while its shared card exists so 2.4G <-> Wired
+     * selector moves (which emit no USB/BT device notification) show up within ~2 s.
+     * Explicit per-device DevicePoll settings above still take precedence. */
+    if (id && !strcmp(id, "dev:249a:wirelessreceiver")) return 2000u;
     return eng->cfg.poll_interval_ms;
 }
 

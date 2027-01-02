@@ -4603,6 +4603,9 @@ static void test_v1210_bt_live_and_kind(void) {
     ASSERT_EQ_INT(OCTANS_DEV_SPEAKER, octans_bt_infer_kind(L"Generic Audio", 0x240414u, 0, 1));
     ASSERT_EQ_INT(OCTANS_DEV_HEADSET, octans_bt_infer_kind(L"Generic Audio", 0u, 0, 1));
     ASSERT_EQ_INT(OCTANS_DEV_OTHER,   octans_bt_infer_kind(L"Unknown BLE Sensor", 0u, 0, 0));
+    /* Valkyrie VK M3 Lite BLE name has no "mouse" keyword and no Class of Device. */
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE,   octans_bt_infer_kind(L"VK M3 lite", 0u, 0, 0));
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE,   octans_bt_infer_kind(L"VK M3 Lite", 0u, 0, 0));
 
     /* 7. Pure bt:* slot is pruned promptly on disconnect while 2.4G slot keeps sleeping retention */
     octans_merge_state_t m;
@@ -17054,6 +17057,880 @@ static void test_rose_budsfeel(void) {
     }
 }
 
+/* Count how many table rows claim one HID collection (two-pass ordering is by table index). */
+static int m3l_iface_hits(const octans_hid_info_t *info) {
+    int hits = 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        hits += octans_proto_matches_iface(&g_protocols[i], info) ? 1 : 0;
+    }
+    return hits;
+}
+
+static const proto_entry_t *m3l_first_iface_entry(const octans_hid_info_t *info) {
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], info)) return &g_protocols[i];
+    }
+    return NULL;
+}
+
+/* 2027-01-01 read-only diagnostic (Octans 2.1.37): Valkyrie VK M3 Lite over its 2.4G
+ * receiver 249A:5C2F (XCTECH "Wireless-Receiver" rev 0184) MI_02 0001:0000, 33B IN/OUT,
+ * report ID 0x00. v2.1.37 already answered the family-12 exchange (94 % discharging, and
+ * sleeping right after the receiver re-enumerated), so these sanitized 94 % / 77 % / 100 %
+ * frames lock the matcher, the decoder and the shared-PID boundaries instead of adding a
+ * new protocol. */
+static void test_v2137_vk_m3_lite_24g_telemetry(void) {
+    octans_hid_info_t info;
+    octans_proto_reading_t r;
+
+    /* 1. 2.4G target collection: first match must be the Valkyrie row, not the AJAZZ
+     *    AJ179 V2 MAX wildcard row that also covers 249A:5C2F MI_02 any-usage. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x249Au; info.pid = 0x5C2Fu; info.version = 0x0184u;
+    info.usage_page = 0x0001u; info.usage = 0x0000u;
+    info.input_len = 33u; info.output_len = 33u; info.feature_len = 0u;
+    info.interface_num = 2;
+    wcscpy(info.manufacturer, L"XCTECH");
+    wcscpy(info.product, L"Wireless-Receiver");
+    const proto_entry_t *e = m3l_first_iface_entry(&info);
+    ASSERT_TRUE(e != NULL);
+    ASSERT_TRUE(e && strcmp(e->brand, "Valkyrie") == 0);
+    ASSERT_TRUE(e && strcmp(e->name, "VK M3 Lite") == 0);
+    ASSERT_EQ_INT((int)VAR_EWEADN_0X30, e ? (int)e->variant : -1);
+    ASSERT_EQ_INT((int)TX_OUTPUT_INTR, e ? (int)e->tx : -1);
+    ASSERT_EQ_INT((int)FAM_AJAZZ, e ? (int)e->family : -1);
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, e ? (int)e->kind : -1);
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, e ? (int)e->conn : -1);
+    ASSERT_EQ_INT(2, e ? (int)e->interface_num : -1);
+    ASSERT_EQ_INT(0x00, e ? (int)octans_dec8(e->report_id, 5u) : -1);
+    ASSERT_EQ_INT((int)(PROTO_F_DRAIN_FIRST | PROTO_F_RETRY2), e ? (int)e->flags : -1);
+    /* The AJAZZ AJ179 V2 MAX row (same PID, wildcard usage) still exists behind it. */
+    ASSERT_EQ_INT(2, m3l_iface_hits(&info));
+
+    /* Sibling collections of the same receiver are never claimed. */
+    info.usage_page = 0x0001u; info.usage = 0x0006u; info.interface_num = 1; info.input_len = 8u; info.output_len = 0u;
+    ASSERT_EQ_INT(0, m3l_iface_hits(&info)); /* keyboard (system exclusive) */
+    info.usage_page = 0x000Cu; info.usage = 0x0001u; info.interface_num = 1; info.input_len = 3u;
+    ASSERT_EQ_INT(0, m3l_iface_hits(&info)); /* consumer keys */
+    info.usage_page = 0x0001u; info.usage = 0x0002u; info.interface_num = 0; info.input_len = 8u;
+    info.is_system_exclusive = 1;
+    ASSERT_EQ_INT(0, m3l_iface_hits(&info)); /* mouse */
+    info.is_system_exclusive = 0;
+    info.usage_page = 0x0001u; info.usage = 0x0000u; info.interface_num = 1; info.input_len = 33u;
+    ASSERT_EQ_INT(0, m3l_iface_hits(&info)); /* 0001:0000 only exists on MI_02 here */
+
+    /* Bare interface triple (no product string) still resolves to the same variant. */
+    ASSERT_EQ_INT((int)VAR_EWEADN_0X30, first_matching_variant(0x249Au, 0x5C2Fu, 0x0001u, 0x0000u, 2));
+
+    /* Same PID, vendor collection FF01:0010 belongs to LEOBOG GM2, untouched. */
+    info.usage_page = 0xFF01u; info.usage = 0x0010u; info.interface_num = 2; info.input_len = 33u; info.output_len = 33u;
+    e = m3l_first_iface_entry(&info);
+    ASSERT_TRUE(e && strcmp(e->name, "LEOBOG GM2 Wireless Mouse") == 0);
+    /* AJAZZ AJ179 V2 MAX (wildcard usage, MI_02) also matches behind it, but loses by order. */
+    ASSERT_EQ_INT(2, m3l_iface_hits(&info));
+
+    /* 2. 2.4G reply frames (report ID 0x00 prefix, 33 bytes): command 0x10 and 0x30. */
+    uint8_t rep[33] = {0};
+    char dev_id[8] = {0};
+    rep[0] = 0x00u; rep[1] = 0x10u; rep[2] = 0x00u;
+    rep[5] = 'M'; rep[6] = '3'; rep[7] = 'L'; rep[8] = '1';
+    rep[13] = 0x00u;  /* d[12] = 0: discharging */
+    rep[14] = 94u;    /* d[13] = 94 % */
+    rep[15] = 0x01u;  /* d[14] != 0: online (0x10 frame) */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(rep, sizeof(rep), &r, dev_id));
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(94, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(0, r.asleep);
+    ASSERT_EQ_INT(0, strcmp(dev_id, "M3L1"));
+
+    rep[13] = 0x01u;  /* d[12] = 1: charging */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+    ASSERT_EQ_INT(94, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+
+    rep[13] = 0x02u; rep[14] = 100u;  /* d[12] = 2: charge complete (hardware LED green) */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+
+    rep[13] = 0x00u; rep[14] = 100u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* A real 0 % discharge is a valid reading, not "unknown". */
+    rep[14] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(0, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* 0x30 reply: same payload offsets, d[14] is not an online flag there. */
+    rep[1] = 0x30u; rep[13] = 0x00u; rep[14] = 94u; rep[15] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(94, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(0, r.asleep);
+
+    /* Unprefixed 0x30 payload: 77 % charging. */
+    uint8_t bare[15] = {0x30, 0x00, 0x01, 0x0B, 0,0,0,0, 0,0,0,0, 0x01, 77u, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(bare, sizeof(bare), &r, NULL));
+    ASSERT_EQ_INT(77, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* Sleeping: 0x10 with d[14] == 0, and d[1] == 0x02 on either command. */
+    rep[1] = 0x10u; rep[13] = 0x00u; rep[14] = 94u; rep[15] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(-1, r.battery_percent);
+
+    uint8_t sleep30[33] = {0};
+    sleep30[0] = 0x00u; sleep30[1] = 0x30u; sleep30[2] = 0x02u;
+    sleep30[14] = 94u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(sleep30, sizeof(sleep30), &r, NULL));
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+
+    /* 0xC0 notify: 0x00 asleep, percent + 1 charging / 2 full / 0 discharging. */
+    uint8_t c0[5] = {0x00u, 0xC0u, 0x01u, 94u, 0x01u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(c0, sizeof(c0), &r, NULL));
+    ASSERT_EQ_INT(94, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    c0[4] = 0x02u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(c0, sizeof(c0), &r, NULL));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    ASSERT_EQ_INT(94, r.battery_percent);
+    c0[4] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(c0, sizeof(c0), &r, NULL));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    c0[4] = 0x03u; /* unknown charge code -> reject */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(c0, sizeof(c0), &r, NULL));
+    c0[4] = 0x01u; c0[3] = 0x00u; /* 0 % is never a valid notify level */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(c0, sizeof(c0), &r, NULL));
+    c0[3] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(c0, sizeof(c0), &r, NULL));
+    c0[3] = 80u; c0[2] = 0x00u; /* d[1] == 0: mouse offline / asleep */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(c0, sizeof(c0), &r, NULL));
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+
+    /* 0xC1 push uses the same charge code mapping: 1 charging / 2 full / 0 discharging. */
+    uint8_t c1[5] = {0x00u, 0xC1u, 0x01u, 100u, 0x02u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(c1, sizeof(c1), &r, NULL));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    c1[4] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(c1, sizeof(c1), &r, NULL));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* 3. Bad packets never leak through as 0 %. */
+    rep[1] = 0x10u; rep[2] = 0x00u; rep[13] = 0x00u; rep[14] = 101u; rep[15] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+    rep[14] = 94u; rep[2] = 0x01u; /* d[1] must be 0x00 */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+    rep[2] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(rep, 14u, &r, NULL)); /* short frame */
+    uint8_t zero[33] = {0}; /* all-zero padding */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(zero, sizeof(zero), &r, NULL));
+    rep[1] = 0x55u; /* unrelated reply command */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+
+    /* 0xD1 reply: fixed 0x01 marker, percent at [2]. */
+    uint8_t d1[6] = {0xD1u, 0x01u, 66u, 0, 0, 0};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(d1, sizeof(d1), &r, NULL));
+    ASSERT_EQ_INT(66, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    d1[1] = 0x02u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(d1, sizeof(d1), &r, NULL));
+
+    /* Request builder: 33B, report ID 0x00, command at [1], checksum over [5..31] at [32]. */
+    uint8_t req[33];
+    octans_proto_build_eweadn(0x10u, req);
+    ASSERT_EQ_INT(0x00, req[0]);
+    ASSERT_EQ_INT(0x10, req[1]);
+    for (size_t i = 2u; i < 32u; ++i) ASSERT_EQ_INT(0, req[i]);
+    ASSERT_EQ_INT(0, req[32]);
+    octans_proto_build_eweadn(0x30u, req);
+    ASSERT_EQ_INT(0x30, req[1]);
+
+    /* 4. Shared wired PID 248A:5D2E: the official VK M3 Series 1.0.0.5 config.xml maps
+     *    "VK M3 lite" USB 248A:5D2E MI_02; its rev 0317 MI_02 0001:0000 33/33 collection
+     *    answers the family-12 0x10 exchange. It now has its own Valkyrie row and is no
+     *    longer claimed by the AJAZZ Wireless (Wired) wildcard row. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x248Au; info.pid = 0x5D2Eu; info.version = 0x0317u;
+    info.usage_page = 0x0001u; info.usage = 0x0000u;
+    info.input_len = 33u; info.output_len = 33u; info.interface_num = 2;
+    wcscpy(info.manufacturer, L"XC TECH");
+    wcscpy(info.product, L"VK M3 lite");
+    e = m3l_first_iface_entry(&info);
+    ASSERT_TRUE(e != NULL);
+    ASSERT_TRUE(e && strcmp(e->brand, "Valkyrie") == 0);
+    ASSERT_TRUE(e && strcmp(e->name, "VK M3 Lite (Wired)") == 0);
+    ASSERT_EQ_INT((int)VAR_EWEADN_0X30, e ? (int)e->variant : -1);
+    ASSERT_EQ_INT((int)TX_OUTPUT_INTR, e ? (int)e->tx : -1);
+    ASSERT_EQ_INT((int)FAM_AJAZZ, e ? (int)e->family : -1);
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, e ? (int)e->kind : -1);
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, e ? (int)e->conn : -1);
+    ASSERT_EQ_INT(2, e ? (int)e->interface_num : -1);
+    ASSERT_EQ_INT(0x00, e ? (int)octans_dec8(e->report_id, 5u) : -1);
+    ASSERT_EQ_INT((int)(PROTO_F_DRAIN_FIRST | PROTO_F_RETRY2 | PROTO_F_WIRED | PROTO_F_FORCE_NAME),
+                  e ? (int)e->flags : -1);
+    ASSERT_EQ_INT(1, m3l_iface_hits(&info)); /* Valkyrie row only; AJAZZ wildcard blocked */
+    /* Wired VK M3 lite vendor collection (FF01:0010) still uses the existing row. */
+    info.usage_page = 0xFF01u; info.usage = 0x0010u;
+    e = m3l_first_iface_entry(&info);
+    ASSERT_TRUE(e && e->variant == VAR_EWEADN_0X30 && (e->flags & PROTO_F_WIRED));
+    /* The new row only claims the verified MI_02 0001:0000 33/33 collection. */
+    info.usage_page = 0x0001u; info.usage = 0x0002u;
+    ASSERT_EQ_INT(0, m3l_iface_hits(&info)); /* sibling mouse collection (system exclusive) */
+    info.usage = 0x0000u; info.input_len = 64u; info.output_len = 64u;
+    ASSERT_EQ_INT(0, m3l_iface_hits(&info)); /* wrong report length */
+    info.input_len = 33u; info.output_len = 33u; info.interface_num = 1;
+    ASSERT_EQ_INT(0, m3l_iface_hits(&info)); /* MI_02 only */
+    info.interface_num = 2; info.is_system_exclusive = 1;
+    ASSERT_EQ_INT(0, m3l_iface_hits(&info));
+    info.is_system_exclusive = 0;
+    /* Same PID, non-lite "VK M3" product: neither the new row nor the AJAZZ wildcard claims it. */
+    wcscpy(info.product, L"VK M3");
+    ASSERT_EQ_INT(0, m3l_iface_hits(&info));
+    /* Case-insensitive product match on the real name keeps the row. */
+    wcscpy(info.product, L"VK M3 lite");
+    ASSERT_EQ_INT(1, m3l_iface_hits(&info));
+    wcscpy(info.product, L"VK M3 LITE");
+    ASSERT_EQ_INT(1, m3l_iface_hits(&info));
+    /* Wired LEOBOG GM2 on the same PID (FF01:0010) keeps its own row untouched. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x248Au; info.pid = 0x5D2Eu; info.version = 0x0100u;
+    info.usage_page = 0xFF01u; info.usage = 0x0010u;
+    info.input_len = 33u; info.output_len = 33u; info.interface_num = 2;
+    wcscpy(info.product, L"LEOBOG GM2 Mouse");
+    e = m3l_first_iface_entry(&info);
+    ASSERT_TRUE(e && strcmp(e->name, "LEOBOG GM2 Mouse (Wired)") == 0);
+    ASSERT_TRUE(e && e->variant == VAR_EWEADN_0X30 && (e->flags & PROTO_F_WIRED));
+    /* A real AJAZZ wired product keeps the wildcard row. */
+    info.usage_page = 0x0001u; info.usage = 0x0000u;
+    wcscpy(info.product, L"AJAZZ AJ179 V2 MAX");
+    e = m3l_first_iface_entry(&info);
+    ASSERT_TRUE(e && strcmp(e->name, "AJAZZ Wireless (Wired)") == 0);
+    ASSERT_EQ_INT((int)VAR_AJAZZ_0X10, e ? (int)e->variant : -1);
+    ASSERT_EQ_INT((int)TX_OUTPUT_REPORT, e ? (int)e->tx : -1);
+    ASSERT_EQ_INT(0x10, e ? (int)octans_dec8(e->report_id, 5u) : -1);
+    ASSERT_EQ_INT(1, m3l_iface_hits(&info));
+
+    /* 5. Wired 0x10 reply captured on 248A:5D2E MI_02 (33B, report ID 0x00):
+     *    00 10 00 01 0B "M220" 17 03 11 01 01 64 01 ... 73 -> charge flag d[12]=1 (charging),
+     *    level d[13]=100 %, online d[14]=1. The existing family-12 decoder covers it. */
+    uint8_t wired_rep[33] = {0x00u, 0x10u, 0x00u, 0x01u, 0x0Bu, 'M', '2', '2', '0',
+                             0x17u, 0x03u, 0x11u, 0x01u, 0x01u, 0x64u, 0x01u};
+    wired_rep[32] = octans_crc_sum_range(wired_rep, 5u, 31u);
+    ASSERT_EQ_INT(0x73, wired_rep[32]);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(wired_rep, sizeof(wired_rep), &r, dev_id));
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(0, r.asleep);
+    ASSERT_EQ_INT(0, strcmp(dev_id, "M220"));
+    /* Full-charge 0x10 frame captured when the LED turned green (22:12:40):
+     * d[12]=0x02 -> FULL, level 100 %, online d[14]=1. */
+    wired_rep[13] = 0x02u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(wired_rep, sizeof(wired_rep), &r, NULL));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    ASSERT_EQ_INT(0, r.asleep);
+    wired_rep[13] = 0x01u; /* restore charging */
+    /* Same frame with the charging bit cleared -> 100 % discharging, still online. */
+    wired_rep[13] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(wired_rep, sizeof(wired_rep), &r, NULL));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    /* Online flag cleared (d[14]=0) or explicit sleep (d[1]=2) -> sleeping, never 0 %. */
+    wired_rep[15] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(wired_rep, sizeof(wired_rep), &r, NULL));
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(1, r.asleep);
+    wired_rep[2] = 0x02u; wired_rep[15] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(wired_rep, sizeof(wired_rep), &r, NULL));
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(1, r.asleep);
+    /* Bad wired replies: level 101, d[1] != 0, truncated frame, all-zero buffer. */
+    wired_rep[2] = 0x00u; wired_rep[14] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(wired_rep, sizeof(wired_rep), &r, NULL));
+    wired_rep[14] = 100u; wired_rep[2] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(wired_rep, sizeof(wired_rep), &r, NULL));
+    wired_rep[2] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(wired_rep, 14u, &r, NULL));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn(zero, sizeof(zero), &r, NULL));
+    wired_rep[13] = 0x01u; /* restore the captured charging 100 % frame */
+
+    /* Query command list: the wired VK M3 lite collection must receive 0x10 only (a 0x30
+     * query silences that firmware until USB replug); the 2.4G receiver and the PID-sharing
+     * rows keep their previous order. */
+    octans_hid_info_t wusb, w24;
+    memset(&wusb, 0, sizeof(wusb));
+    wusb.vid = 0x248Au; wusb.pid = 0x5D2Eu; wusb.version = 0x0317u;
+    wusb.usage_page = 0x0001u; wusb.usage = 0x0000u;
+    wusb.input_len = 33u; wusb.output_len = 33u; wusb.interface_num = 2;
+    wcscpy(wusb.manufacturer, L"XC TECH");
+    wcscpy(wusb.product, L"VK M3 lite");
+    strcpy(wusb.group_key, "wusb");
+    memset(&w24, 0, sizeof(w24));
+    w24.vid = 0x249Au; w24.pid = 0x5C2Fu; w24.version = 0x0184u;
+    w24.usage_page = 0x0001u; w24.usage = 0x0000u;
+    w24.input_len = 33u; w24.output_len = 33u; w24.interface_num = 2;
+    wcscpy(w24.manufacturer, L"XCTECH");
+    wcscpy(w24.product, L"Wireless-Receiver");
+    strcpy(w24.group_key, "w24g");
+    const proto_entry_t *eusb = m3l_first_iface_entry(&wusb);
+    const proto_entry_t *e24 = m3l_first_iface_entry(&w24);
+    ASSERT_TRUE(eusb && eusb->variant == VAR_EWEADN_0X30 && (eusb->flags & PROTO_F_WIRED));
+    ASSERT_TRUE(e24 && strcmp(e24->name, "VK M3 Lite") == 0);
+    uint8_t cmds[2] = {0xAAu, 0xAAu};
+    ASSERT_EQ_INT(1, eusb ? octans_proto_eweadn_query_cmds(eusb, &wusb, cmds) : 0);
+    ASSERT_EQ_INT(0x10, cmds[0]);
+    ASSERT_EQ_INT(0xAA, cmds[1]); /* second slot written only when two commands are returned */
+    cmds[0] = cmds[1] = 0xAAu;
+    ASSERT_EQ_INT(2, e24 ? octans_proto_eweadn_query_cmds(e24, &w24, cmds) : 0);
+    ASSERT_EQ_INT(0x10, cmds[0]);
+    ASSERT_EQ_INT(0x30, cmds[1]);
+    /* Wired LEOBOG GM2 (FF01:0010 on the same PID) keeps the legacy {0x10, 0x30} list. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x248Au; info.pid = 0x5D2Eu; info.usage_page = 0xFF01u; info.usage = 0x0010u;
+    info.input_len = 33u; info.output_len = 33u; info.interface_num = 2;
+    wcscpy(info.product, L"LEOBOG GM2 Mouse");
+    const proto_entry_t *egm2 = m3l_first_iface_entry(&info);
+    cmds[0] = cmds[1] = 0xAAu;
+    ASSERT_EQ_INT(2, egm2 ? octans_proto_eweadn_query_cmds(egm2, &info, cmds) : 0);
+    ASSERT_EQ_INT(0x10, cmds[0]);
+    ASSERT_EQ_INT(0x30, cmds[1]);
+    /* Other family-12 receivers keep the original {0x30, 0x10} order. */
+    octans_hid_info_t wother = w24;
+    wother.vid = 0x3151u;
+    cmds[0] = cmds[1] = 0xAAu;
+    ASSERT_EQ_INT(2, e24 ? octans_proto_eweadn_query_cmds(e24, &wother, cmds) : 0);
+    ASSERT_EQ_INT(0x30, cmds[0]);
+    ASSERT_EQ_INT(0x10, cmds[1]);
+
+    /* 6. Dual-mode merge: cable charging (248A:5D2E, 100 % charging) + 2.4G receiver
+     *    (249A:5C2F "Wireless-Receiver", 98 % discharging) collapse into the receiver card. */
+    octans_proto_reading_t vk[2];
+    octans_proto_init_reading_from_entry(e24, &w24, &vk[0]);
+    octans_proto_init_reading_from_entry(eusb, &wusb, &vk[1]);
+    ASSERT_EQ_INT(0, wcscmp(vk[0].name, L"Wireless-Receiver"));
+    ASSERT_EQ_INT(0, wcscmp(vk[1].name, L"VK M3 Lite (Wired)"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)vk[0].conn);
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)vk[1].conn);
+    uint8_t w24_rep[33] = {0x00u, 0x10u, 0x00u, 0x01u, 0x0Bu, 'M', '2', '2', '0',
+                           0x84u, 0x01u, 0x11u, 0x01u, 0x00u, 0x62u, 0x01u};
+    w24_rep[32] = octans_crc_sum_range(w24_rep, 5u, 31u);
+    ASSERT_EQ_INT(0xDB, w24_rep[32]);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(w24_rep, sizeof(w24_rep), &vk[0], NULL));
+    ASSERT_EQ_INT(1, vk[0].valid);
+    ASSERT_EQ_INT(98, vk[0].battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, vk[0].power_state);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(wired_rep, sizeof(wired_rep), &vk[1], NULL));
+    ASSERT_EQ_INT(1, vk[1].valid);
+    ASSERT_EQ_INT(100, vk[1].battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, vk[1].power_state);
+
+    octans_merge_state_t merge;
+    octans_device_view_t v[2];
+    /* 6a. Both present, receiver first: one card, 2.4G label, wired charging state with
+     *     the live 2.4G percentage (wired pins at 100 % during CV, receiver says 98 %). */
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, vk, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    ASSERT_EQ_INT(0, wcscmp(v[0].name, L"VK M3 Lite"));
+    /* 6b. Charging cable enumerated first: same single card and state. */
+    octans_proto_reading_t rev[2] = {vk[1], vk[0]};
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, rev, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    ASSERT_EQ_INT(0, wcscmp(v[0].name, L"VK M3 Lite"));
+    /* 6c. Next tick: receiver reports a fresh discharge sample, cable still charging. */
+    octans_merge_apply(&merge, vk, 2, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    /* 6d. Receiver goes silent (d[14]=0) while the cable still reports: the card stays
+     *     single and switches to Wired charging 100 %. */
+    octans_proto_reading_t sleepw, pair2[2];
+    octans_proto_init_reading_from_entry(e24, &w24, &sleepw);
+    uint8_t w24_sleep[33];
+    memcpy(w24_sleep, w24_rep, sizeof(w24_sleep));
+    w24_sleep[15] = 0x00u;
+    w24_sleep[32] = octans_crc_sum_range(w24_sleep, 5u, 31u);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(w24_sleep, sizeof(w24_sleep), &sleepw, NULL));
+    ASSERT_EQ_INT(0, sleepw.valid);
+    ASSERT_EQ_INT(1, sleepw.asleep);
+    pair2[0] = sleepw; pair2[1] = vk[1];
+    octans_merge_apply(&merge, pair2, 2, 31000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    pair2[0] = vk[1]; pair2[1] = sleepw;
+    octans_merge_apply(&merge, pair2, 2, 46000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    /* 6e. Cable unplugged, receiver awake again: back to one 2.4G discharging card. */
+    octans_merge_apply(&merge, &vk[0], 1, 61000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+    ASSERT_EQ_INT(0, wcscmp(v[0].name, L"VK M3 Lite"));
+    /* 6f. Cable only (receiver unplugged): Wired charging card under the same stable id. */
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, &vk[1], 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    /* Receiver added later joins the same card instead of creating a second one. */
+    octans_merge_apply(&merge, vk, 2, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    /* 6g. Wireless-only receiver card (no cable): classic 2.4G discharging card, id unchanged. */
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, &vk[0], 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+    /* 6h. Fresh merge with only a sleeping receiver + live cable: Wired charging, no ghost. */
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, pair2, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    /* 6i. Green LED captured: wired charge_flag=2 (FULL) + live 2.4G 100 % -> 2.4G Full. */
+    octans_proto_reading_t vkf[2];
+    octans_proto_init_reading_from_entry(e24, &w24, &vkf[0]);
+    uint8_t w24_full[33];
+    memcpy(w24_full, w24_rep, sizeof(w24_full));
+    w24_full[14] = 100u;
+    w24_full[32] = octans_crc_sum_range(w24_full, 5u, 31u);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(w24_full, sizeof(w24_full), &vkf[0], NULL));
+    ASSERT_EQ_INT(100, vkf[0].battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, vkf[0].power_state);
+    octans_proto_init_reading_from_entry(eusb, &wusb, &vkf[1]);
+    uint8_t wired_full[33];
+    memcpy(wired_full, wired_rep, sizeof(wired_full));
+    wired_full[13] = 0x02u;
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(wired_full, sizeof(wired_full), &vkf[1], NULL));
+    ASSERT_EQ_INT(100, vkf[1].battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, vkf[1].power_state);
+    octans_merge_state_t merge_full;
+    octans_merge_init(&merge_full);
+    octans_merge_apply(&merge_full, vkf, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge_full, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)v[0].power_state);
+    /* Receiver asleep at Full: single Wired card keeps FULL, not Charging. */
+    octans_proto_reading_t sleep_full;
+    octans_proto_init_reading_from_entry(e24, &w24, &sleep_full);
+    memcpy(w24_sleep, w24_full, sizeof(w24_sleep));
+    w24_sleep[15] = 0x00u;
+    w24_sleep[32] = octans_crc_sum_range(w24_sleep, 5u, 31u);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(w24_sleep, sizeof(w24_sleep), &sleep_full, NULL));
+    octans_proto_reading_t full_only[2] = {sleep_full, vkf[1]};
+    octans_merge_init(&merge_full);
+    octans_merge_apply(&merge_full, full_only, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge_full, v, 2));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)v[0].power_state);
+    /* 6j. Switch from 2.4G to Bluetooth: the old receiver goes silent (d[14]=0) and the
+     *     Windows BT reading ("VK M3 lite", bt:...) must reuse the same card and flip it to BT. */
+    octans_proto_reading_t btr;
+    octans_reading_init(&btr);
+    strcpy(btr.stable_id, "bt:d102d1b9d225");
+    wcscpy(btr.brand, L"Bluetooth");
+    wcscpy(btr.name, L"VK M3 lite");
+    btr.kind = OCTANS_DEV_OTHER;
+    btr.conn = OCTANS_CONN_BLUETOOTH;
+    btr.power_state = OCTANS_PWR_DISCHARGING;
+    btr.battery_percent = 100;
+    btr.valid = 1;
+    for (int order = 0; order < 2; ++order) {
+        octans_merge_init(&merge);
+        octans_merge_apply(&merge, &vk[0], 1, 1000ULL); /* active 2.4G card */
+        octans_proto_reading_t sw[2];
+        sw[order] = sleepw;
+        sw[order ^ 1] = btr;
+        octans_merge_apply(&merge, sw, 2, 16000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+        ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)v[0].conn);
+        ASSERT_EQ_INT(100, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+        ASSERT_EQ_INT(0, _wcsicmp(v[0].name, L"VK M3 lite"));
+    }
+    /* 6k. Receiver still reports its stale online frame for a while after switching:
+     *     while Windows BT is live too, the BT reading must win immediately. */
+    for (int order = 0; order < 2; ++order) {
+        octans_merge_init(&merge);
+        octans_merge_apply(&merge, &vk[0], 1, 1000ULL); /* active 2.4G card */
+        octans_proto_reading_t both[2];
+        both[order] = vk[0];   /* stale-online 2.4G 98 % reading */
+        both[order ^ 1] = btr; /* live Windows BT 100 % */
+        octans_merge_apply(&merge, both, 2, 11000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+        ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)v[0].conn);
+        ASSERT_EQ_INT(100, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+        /* 6l. Switch back to 2.4G: Windows BT reading disappears, same card returns to 2.4G. */
+        octans_merge_apply(&merge, &vk[0], 1, 26000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+        ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+        ASSERT_EQ_INT(98, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+    }
+    /* 6m. Cold start in Bluetooth mode: BT is already recognized as a mouse and uses the
+     *     same canonical card id/alias as 2.4G, so the first UI frame is a mouse card. */
+    octans_proto_reading_t btr_mouse = btr;
+    btr_mouse.kind = OCTANS_DEV_MOUSE;
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, &btr_mouse, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)v[0].conn);
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT(0, wcscmp(v[0].name, L"VK M3 Lite"));
+}
+
+static octans_proto_reading_t vk_matrix_24(int pct, int asleep) {
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    r.vid = 0x249Au; r.pid = 0x5C2Fu;
+    r.conn = OCTANS_CONN_DONGLE_24G; r.kind = OCTANS_DEV_MOUSE;
+    wcscpy(r.brand, L"Valkyrie"); wcscpy(r.name, L"Wireless-Receiver");
+    strcpy(r.stable_id, "249a:w24"); strcpy(r.source_tag, "fam_12_54");
+    if (asleep) { r.asleep = 1; r.power_state = OCTANS_PWR_SLEEPING; }
+    else { r.valid = 1; r.battery_percent = (int8_t)pct; r.power_state = OCTANS_PWR_DISCHARGING; }
+    return r;
+}
+
+static octans_proto_reading_t vk_matrix_wired(int pct, int cf) {
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    r.vid = 0x248Au; r.pid = 0x5D2Eu;
+    r.conn = OCTANS_CONN_WIRED; r.kind = OCTANS_DEV_MOUSE;
+    wcscpy(r.brand, L"Valkyrie"); wcscpy(r.name, L"VK M3 Lite (Wired)");
+    strcpy(r.stable_id, "248a:wired"); strcpy(r.source_tag, "fam_12_54");
+    r.valid = 1; r.battery_percent = (int8_t)pct;
+    r.power_state = (cf == 2) ? OCTANS_PWR_FULL
+                  : ((cf == 1) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
+    return r;
+}
+
+static octans_proto_reading_t vk_matrix_bt(int pct) {
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_BLUETOOTH; r.kind = OCTANS_DEV_MOUSE;
+    wcscpy(r.brand, L"Bluetooth"); wcscpy(r.name, L"VK M3 lite");
+    strcpy(r.stable_id, "bt:d102d1b9d225"); strcpy(r.source_tag, "bt_devpkey");
+    r.valid = 1; r.battery_percent = (int8_t)pct; r.power_state = OCTANS_PWR_DISCHARGING;
+    return r;
+}
+
+typedef struct {
+    octans_proto_reading_t r[3];
+    size_t n;
+    int expect_count;
+    octans_conn_kind_t conn;
+    int pct;
+    octans_power_state_t pwr;
+} vk_matrix_state_t;
+
+static void vk_matrix_verify(const octans_merge_state_t *m, const vk_matrix_state_t *want, int line) {
+    octans_device_view_t v[2];
+    int n = octans_merge_export(m, v, 2);
+    if (n != want->expect_count) { printf("line %d count %d != %d\n", line, n, want->expect_count); }
+    ASSERT_EQ_INT(want->expect_count, n);
+    if (n <= 0) return;
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)want->conn, (int)v[0].conn);
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+    ASSERT_EQ_INT(want->pct, v[0].battery_percent);
+    ASSERT_EQ_INT((int)want->pwr, (int)v[0].power_state);
+    ASSERT_EQ_INT(0, _wcsicmp(v[0].name, L"VK M3 Lite"));
+}
+
+/* Exhaustive 6-state matrix and all 36 directed state transitions for VK M3 Lite:
+ * 2.4G / Wired / Bluetooth x cable unplugged / plugged.
+ * Hardware rule verified on a real VK M3 Lite: plugging USB while in BT mode always
+ * exits BT and connects 2.4G if the receiver is present, otherwise Wired. */
+static void test_v2137_vk_m3_lite_mode_matrix(void) {
+    vk_matrix_state_t st[6];
+    memset(st, 0, sizeof(st));
+    /* 0: 2.4G, unplugged */
+    st[0].r[0] = vk_matrix_24(97, 0); st[0].n = 1;
+    st[0].expect_count = 1; st[0].conn = OCTANS_CONN_DONGLE_24G; st[0].pct = 97; st[0].pwr = OCTANS_PWR_DISCHARGING;
+    /* 1: 2.4G, plugged (charge cable gives Charging/Full; level must stay the live 2.4G value) */
+    st[1].r[0] = vk_matrix_24(93, 0); st[1].r[1] = vk_matrix_wired(100, 1); st[1].n = 2;
+    st[1].expect_count = 1; st[1].conn = OCTANS_CONN_DONGLE_24G; st[1].pct = 93; st[1].pwr = OCTANS_PWR_CHARGING;
+    /* 2: Wired, plugged */
+    st[2].r[0] = vk_matrix_wired(100, 1); st[2].n = 1;
+    st[2].expect_count = 1; st[2].conn = OCTANS_CONN_WIRED; st[2].pct = 100; st[2].pwr = OCTANS_PWR_CHARGING;
+    /* 3: Wired, unplugged -> no source, card must disappear immediately (no stale sleeping card) */
+    st[3].n = 0; st[3].expect_count = 0;
+    /* 4: Bluetooth, unplugged */
+    st[4].r[0] = vk_matrix_bt(100); st[4].n = 1;
+    st[4].expect_count = 1; st[4].conn = OCTANS_CONN_BLUETOOTH; st[4].pct = 100; st[4].pwr = OCTANS_PWR_DISCHARGING;
+    /* 5: Bluetooth switch + cable plugged WITH 2.4G receiver present: hardware exits BT and
+     *    switches to 2.4G, so the effective source set is 2.4G + wired charging (no BT). */
+    st[5].r[0] = vk_matrix_24(96, 0); st[5].r[1] = vk_matrix_wired(100, 1); st[5].n = 2;
+    st[5].expect_count = 1; st[5].conn = OCTANS_CONN_DONGLE_24G; st[5].pct = 96; st[5].pwr = OCTANS_PWR_CHARGING;
+
+    /* 1. Fresh start in every state. */
+    for (int s = 0; s < 6; ++s) {
+        octans_merge_state_t m;
+        octans_merge_init(&m);
+        octans_merge_apply(&m, st[s].n ? st[s].r : NULL, st[s].n, 1000ULL);
+        vk_matrix_verify(&m, &st[s], __LINE__);
+    }
+    /* 2. All 36 directed transitions (source -> target, including same-state refresh). */
+    for (int a = 0; a < 6; ++a) {
+        for (int b = 0; b < 6; ++b) {
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_merge_apply(&m, st[a].n ? st[a].r : NULL, st[a].n, 1000ULL);
+            octans_merge_apply(&m, st[b].n ? st[b].r : NULL, st[b].n, 16000ULL);
+            vk_matrix_verify(&m, &st[b], __LINE__);
+        }
+    }
+    /* 3. Full charge (wired charge_flag=2) with 2.4G / Wired / Bluetooth. */
+    {
+        octans_merge_state_t m;
+        octans_proto_reading_t a[2] = {vk_matrix_24(100, 0), vk_matrix_wired(100, 2)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, a, 2, 1000ULL);
+        vk_matrix_state_t w = {.expect_count=1, .conn=OCTANS_CONN_DONGLE_24G, .pct=100, .pwr=OCTANS_PWR_FULL};
+        vk_matrix_verify(&m, &w, __LINE__);
+
+        octans_proto_reading_t b[1] = {vk_matrix_wired(100, 2)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, b, 1, 1000ULL);
+        w.conn = OCTANS_CONN_WIRED;
+        vk_matrix_verify(&m, &w, __LINE__);
+
+        octans_proto_reading_t c[2] = {vk_matrix_bt(100), vk_matrix_wired(100, 2)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, c, 2, 1000ULL);
+        /* BT + cable without receiver: hardware exits BT to Wired; transient BT must not win. */
+        w.conn = OCTANS_CONN_WIRED;
+        vk_matrix_verify(&m, &w, __LINE__);
+
+        octans_proto_reading_t d[3] = {vk_matrix_bt(100), vk_matrix_24(100, 0), vk_matrix_wired(100, 2)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, d, 3, 1000ULL);
+        /* BT + cable with receiver: hardware exits BT to 2.4G Full. */
+        w.conn = OCTANS_CONN_DONGLE_24G;
+        vk_matrix_verify(&m, &w, __LINE__);
+    }
+    /* 4. Plugging cable while in BT mode: transient BT reading must not stick. With receiver
+     *    present -> 2.4G charging; without receiver -> Wired charging (all input orders). */
+    {
+        for (int order = 0; order < 3; ++order) {
+            octans_proto_reading_t z[3] = {vk_matrix_24(98, 0), vk_matrix_bt(100), vk_matrix_wired(100, 1)};
+            octans_proto_reading_t q[3];
+            for (int k = 0; k < 3; ++k) q[k] = z[(k + order) % 3];
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_merge_apply(&m, &z[1], 1, 1000ULL); /* start in BT unplugged */
+            octans_merge_apply(&m, q, 3, 16000ULL);
+            vk_matrix_state_t w = {.expect_count=1, .conn=OCTANS_CONN_DONGLE_24G, .pct=98, .pwr=OCTANS_PWR_CHARGING};
+            vk_matrix_verify(&m, &w, __LINE__);
+        }
+        for (int order = 0; order < 2; ++order) {
+            octans_proto_reading_t z[2] = {vk_matrix_bt(100), vk_matrix_wired(100, 1)};
+            octans_proto_reading_t q[2] = {z[order], z[order ^ 1]};
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_merge_apply(&m, &z[0], 1, 1000ULL);
+            octans_merge_apply(&m, q, 2, 16000ULL);
+            vk_matrix_state_t w = {.expect_count=1, .conn=OCTANS_CONN_WIRED, .pct=100, .pwr=OCTANS_PWR_CHARGING};
+            vk_matrix_verify(&m, &w, __LINE__);
+        }
+    }
+}
+
+/* Full VK M3 Lite physical switch matrix: 3 switch positions (2.4G / Wired / Bluetooth)
+ * x USB cable (unplugged / plugged) x 2.4G receiver (unplugged / plugged) = 12 states.
+ * Hardware facts:
+ * - 2.4G receiver 249A:5C2F stays enumerated while plugged and reports d[14]=0 (asleep)
+ *   whenever the mouse is not live on 2.4G (wired mode either cable state, Bluetooth,
+ *   or powered off).
+ * - Wired cable 248A:5D2E provides live charging/data only when plugged; it is the
+ *   authoritative reading when the switch is in Wired position (receiver asleep).
+ * - Plugging USB while switch is in Bluetooth mode exits BT: receiver present -> 2.4G
+ *   wireless + charging, receiver absent -> Wired charging. */
+static void test_v2137_vk_m3_lite_twelve_state_matrix(void) {
+    vk_matrix_state_t st[12];
+    memset(st, 0, sizeof(st));
+    /* 0: 2.4G switch, cable unplugged, receiver plugged -> live 2.4G */
+    st[0].r[0] = vk_matrix_24(97, 0); st[0].n = 1;
+    st[0].expect_count = 1; st[0].conn = OCTANS_CONN_DONGLE_24G; st[0].pct = 97; st[0].pwr = OCTANS_PWR_DISCHARGING;
+    /* 1: 2.4G switch, cable unplugged, receiver unplugged -> no source, no card */
+    st[1].n = 0; st[1].expect_count = 0;
+    /* 2: 2.4G switch, cable plugged, receiver plugged -> live 2.4G gauge + charging state */
+    st[2].r[0] = vk_matrix_24(93, 0); st[2].r[1] = vk_matrix_wired(100, 1); st[2].n = 2;
+    st[2].expect_count = 1; st[2].conn = OCTANS_CONN_DONGLE_24G; st[2].pct = 93; st[2].pwr = OCTANS_PWR_CHARGING;
+    /* 3: 2.4G switch, cable plugged, receiver unplugged -> wired collection only */
+    st[3].r[0] = vk_matrix_wired(100, 1); st[3].n = 1;
+    st[3].expect_count = 1; st[3].conn = OCTANS_CONN_WIRED; st[3].pct = 100; st[3].pwr = OCTANS_PWR_CHARGING;
+    /* 4: Wired switch, cable unplugged, receiver plugged -> receiver only reports asleep;
+     *    no active link, card must disappear (never a stale "2.4G Sleeping 97%" ghost). */
+    st[4].r[0] = vk_matrix_24(0, 1); st[4].n = 1; st[4].expect_count = 0;
+    /* 5: Wired switch, cable unplugged, receiver unplugged -> no source, no card */
+    st[5].n = 0; st[5].expect_count = 0;
+    /* 6: Wired switch, cable plugged, receiver plugged -> wired charging is authoritative,
+     *    receiver asleep frame must not turn the card into 2.4G or keep stale wireless data */
+    st[6].r[0] = vk_matrix_wired(100, 1); st[6].r[1] = vk_matrix_24(0, 1); st[6].n = 2;
+    st[6].expect_count = 1; st[6].conn = OCTANS_CONN_WIRED; st[6].pct = 100; st[6].pwr = OCTANS_PWR_CHARGING;
+    /* 7: Wired switch, cable plugged, receiver unplugged -> wired charging */
+    st[7].r[0] = vk_matrix_wired(100, 1); st[7].n = 1;
+    st[7].expect_count = 1; st[7].conn = OCTANS_CONN_WIRED; st[7].pct = 100; st[7].pwr = OCTANS_PWR_CHARGING;
+    /* 8: Bluetooth switch, cable unplugged, receiver plugged -> BT live, receiver asleep ignored */
+    st[8].r[0] = vk_matrix_bt(64); st[8].r[1] = vk_matrix_24(0, 1); st[8].n = 2;
+    st[8].expect_count = 1; st[8].conn = OCTANS_CONN_BLUETOOTH; st[8].pct = 64; st[8].pwr = OCTANS_PWR_DISCHARGING;
+    /* 9: Bluetooth switch, cable unplugged, receiver unplugged -> BT only */
+    st[9].r[0] = vk_matrix_bt(64); st[9].n = 1;
+    st[9].expect_count = 1; st[9].conn = OCTANS_CONN_BLUETOOTH; st[9].pct = 64; st[9].pwr = OCTANS_PWR_DISCHARGING;
+    /* 10: Bluetooth switch, cable plugged, receiver plugged -> hardware exits BT to 2.4G + charging */
+    st[10].r[0] = vk_matrix_24(96, 0); st[10].r[1] = vk_matrix_wired(100, 1); st[10].n = 2;
+    st[10].expect_count = 1; st[10].conn = OCTANS_CONN_DONGLE_24G; st[10].pct = 96; st[10].pwr = OCTANS_PWR_CHARGING;
+    /* 11: Bluetooth switch, cable plugged, receiver unplugged -> hardware exits BT to wired charging */
+    st[11].r[0] = vk_matrix_wired(100, 1); st[11].n = 1;
+    st[11].expect_count = 1; st[11].conn = OCTANS_CONN_WIRED; st[11].pct = 100; st[11].pwr = OCTANS_PWR_CHARGING;
+
+    /* 1. Cold start in each of the 12 physical states, in both input orders for 2-source states. */
+    for (int s = 0; s < 12; ++s) {
+        if (st[s].n == 2) {
+            for (int order = 0; order < 2; ++order) {
+                octans_proto_reading_t r[2] = {st[s].r[order], st[s].r[order ^ 1]};
+                octans_merge_state_t m;
+                octans_merge_init(&m);
+                octans_merge_apply(&m, r, 2, 1000ULL);
+                vk_matrix_verify(&m, &st[s], __LINE__);
+            }
+        } else {
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_merge_apply(&m, st[s].n ? st[s].r : NULL, st[s].n, 1000ULL);
+            vk_matrix_verify(&m, &st[s], __LINE__);
+        }
+    }
+    /* 2. All 12 x 12 = 144 directed transitions including same-state refresh. */
+    for (int a = 0; a < 12; ++a) {
+        for (int b = 0; b < 12; ++b) {
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_merge_apply(&m, st[a].n ? st[a].r : NULL, st[a].n, 1000ULL);
+            octans_merge_apply(&m, st[b].n ? st[b].r : NULL, st[b].n, 16000ULL);
+            vk_matrix_verify(&m, &st[b], __LINE__);
+        }
+    }
+    /* 3. Wired switch -> unplug cable while receiver remains plugged: the card must vanish
+     *    immediately (not retain the wired 100% as "2.4G Sleeping"). */
+    {
+        octans_merge_state_t m;
+        octans_proto_reading_t plugged[2] = {vk_matrix_wired(85, 1), vk_matrix_24(0, 1)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, plugged, 2, 1000ULL);
+        octans_proto_reading_t r[1] = {vk_matrix_24(0, 1)};
+        octans_merge_apply(&m, r, 1, 16000ULL);
+        vk_matrix_state_t none = {.expect_count=0};
+        vk_matrix_verify(&m, &none, __LINE__);
+    }
+    /* 4. 2.4G live -> switch to wired with cable still unplugged -> immediate cleanup. */
+    {
+        octans_merge_state_t m;
+        octans_proto_reading_t live[1] = {vk_matrix_24(97, 0)};
+        octans_proto_reading_t asleep[1] = {vk_matrix_24(0, 1)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, live, 1, 1000ULL);
+        octans_merge_apply(&m, asleep, 1, 16000ULL);
+        vk_matrix_state_t none = {.expect_count=0};
+        vk_matrix_verify(&m, &none, __LINE__);
+    }
+    /* 5. Full-charge wired state with receiver plugged stays Wired Full (flag=2). */
+    {
+        octans_merge_state_t m;
+        octans_proto_reading_t r[2] = {vk_matrix_wired(100, 2), vk_matrix_24(0, 1)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, r, 2, 1000ULL);
+        vk_matrix_state_t full = {.expect_count=1, .conn=OCTANS_CONN_WIRED, .pct=100, .pwr=OCTANS_PWR_FULL};
+        vk_matrix_verify(&m, &full, __LINE__);
+    }
+}
+
 int main(void) {
     test_hyperx_wireless_receivers();
     test_rose_budsfeel();
@@ -17227,6 +18104,9 @@ int main(void) {
     test_vxe_r1_wireless_wired_and_merge();
     test_round_20261224_fixes_and_adaptations();
     test_round_20261225_driver_adaptations();
+    test_v2137_vk_m3_lite_24g_telemetry();
+    test_v2137_vk_m3_lite_mode_matrix();
+    test_v2137_vk_m3_lite_twelve_state_matrix();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);
