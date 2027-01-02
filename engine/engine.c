@@ -2401,6 +2401,15 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         wcsncpy(r.brand, L"Bluetooth", 31);
         wcsncpy(r.name, bts[i].name, 63);
         r.name[63] = L'\0';
+        /* MLOONG MX302 exposes a BLE battery name "ML MX302_BT" with no class-of-device
+         * (cod=0), so the generic inferrer leaves it as Other with a battery icon.
+         * Map it to the same MX302 identity as the vendor rows; merge.c unifies it with
+         * the dongle/wired card under the existing 2.4G key. */
+        if (octans_proto_is_mloong_mx302_bt_name(bts[i].name)) {
+            r.kind = OCTANS_DEV_MOUSE;
+            wcscpy(r.brand, L"MLOONG");
+            wcscpy(r.name, L"MLOONG MX302");
+        }
 
         if (bts[i].mac[0]) {
             snprintf(r.stable_id, sizeof(r.stable_id), "bt:%s", bts[i].mac);

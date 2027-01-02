@@ -5553,6 +5553,98 @@ int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_
     return 1;
 }
 
+/* MLOONG PLANET MX302: official MLOONG HUB device package MX302 v1.0.8
+ * (MX302-1.0.8-590eff0b68342392.device, sha256 590eff0b...ea35f, entry.js).
+ * generateBatteryPacket(): 64-byte report [55 30 A5 0B 2E 01 01 01 00...],
+ * written with report ID 0x00 (Win32 prepends it -> 65 bytes).
+ * parseBatteryReport(): reply [AA 30 A5 <sum> 0A 01 01 01 level charging];
+ * level is clamped to 0..100 by the official plugin and charging is exposed as
+ * a boolean (byte != 0). The official web driver has no distinct FULL or
+ * sleep/offline report; a charging value of 2 at 100% is treated as FULL below. */
+void octans_proto_build_mloong_mx302(uint8_t out65[65]) {
+    if (!out65) return;
+    memset(out65, 0, 65u);
+    out65[0] = 0x00u; /* Win32 HID Report ID (WebHID sendReport(0, payload)) */
+    out65[1] = 0x55u;
+    out65[2] = 0x30u;
+    out65[3] = 0xA5u;
+    out65[4] = 0x0Bu;
+    out65[5] = 0x2Eu;
+    out65[6] = 0x01u;
+    out65[7] = 0x01u;
+    out65[8] = 0x01u;
+}
+
+int octans_proto_parse_mloong_mx302(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out) return 0;
+    const uint8_t *p = buf;
+    size_t n = len;
+    if (n == 65u && p[0] == 0x00u) {
+        p += 1;
+        n = 64u;
+    }
+    if (n != 64u) return 0;
+    /* Official es()/ts() routes on AA 30 and reads level/charging at +8/+9.
+     * Real Win32 reply: 00 AA 30 A5 71 0A 01 01 01 64 00 ...
+     * Byte 2 is A5 in real capture (not fixed 01) and byte 3 is a varying
+     * sequence (0x0B / 0x71 / 0x72 observed); keep the stable 0A 01 01 01
+     * payload prefix so unrelated AA 30 telemetry is still rejected. */
+    if (p[0] != 0xAAu || p[1] != 0x30u || p[4] != 0x0Au ||
+        p[5] != 0x01u || p[6] != 0x01u || p[7] != 0x01u) return 0;
+    uint8_t level = p[8];
+    uint8_t charging = p[9];
+    if (level > 100u || charging > 2u) return 0;
+    out->battery_percent = (int8_t)level; /* 0 is a valid, real empty battery */
+    out->valid = 1;
+    if (charging != 0u && !(charging == 2u && level == 100u)) {
+        /* Official driver exposes only isCharging != 0. Hardware keeps this true
+         * whenever USB power is present, including after the LED turns blue; the
+         * wired collection is authoritative while charging (see merge.c). */
+        out->power_state = OCTANS_PWR_CHARGING;
+    } else if (charging == 2u) {
+        out->power_state = OCTANS_PWR_FULL;
+    } else if (out->conn == OCTANS_CONN_WIRED && level == 100u) {
+        out->power_state = OCTANS_PWR_FULL;
+    } else {
+        out->power_state = OCTANS_PWR_DISCHARGING;
+    }
+    return 1;
+}
+
+/* MLOONG MX302: official MLOONG HUB generateMouseStatusPacket()
+ * ([55 ED 00...], report ID 0x00 -> 65-byte Win32 output report) and
+ * parseMouseStatusReport()/es() case 237: reply [AA ED ... status at +8].
+ * Hardware captures (2027-01-02, receiver A8A5:2255 still enumerated):
+ *   - live 2.4G wireless (mouse ON, no cable): query reply AA ED 00 03 01 00 00 00 02,
+ *     switch notification AA ED AE 06 01 01 01 01 02 -> status 0x02 (available);
+ *   - OFF / Bluetooth / cable attached: status 0x01 (official ensureConnectionAvailable()
+ *     treats == 1 as unavailable); cable states only have the wired A8A4 collection live.
+ * The receiver keeps answering GET_BATTERY with a cached 100%/80% frame in those
+ * unavailable states, so link status must gate the receiver's battery reading. */
+void octans_proto_build_mloong_mx302_status(uint8_t out65[65]) {
+    if (!out65) return;
+    memset(out65, 0, 65u);
+    out65[0] = 0x00u; /* Win32 HID Report ID (WebHID sendReport(0, payload)) */
+    out65[1] = 0x55u;
+    out65[2] = 0xEDu;
+}
+
+int octans_proto_parse_mloong_mx302_status(const uint8_t *buf, size_t len, int *out_status) {
+    if (!buf || !out_status) return 0;
+    const uint8_t *p = buf;
+    size_t n = len;
+    if (n == 65u && p[0] == 0x00u) {
+        p += 1;
+        n = 64u;
+    }
+    if (n != 64u) return 0;
+    /* Accept both the query reply (AA ED 00 ..) and the receiver's unsolicited
+     * transition notification (AA ED AE ..); both carry mouseStatus at +8. */
+    if (p[0] != 0xAAu || p[1] != 0xEDu) return 0;
+    *out_status = p[8];
+    return 1;
+}
+
 int octans_proto_parse_eweadn_x23se(const uint8_t *buf, size_t len, int scheme_c, octans_proto_reading_t *out) {
     if (!buf || !out) return 0;
     if (scheme_c == 2) {
@@ -6877,6 +6969,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
     case VAR_INDEP_EWEADN_FREQ:
         return octans_proto_parse_eweadn_freq(buf, len, out);
 
+    case VAR_INDEP_MLOONG_MX302:
+        return octans_proto_parse_mloong_mx302(buf, len, out);
+
     case VAR_INDEP_VGN_YJX:
         return octans_proto_parse_vgn_yjx(buf, len, out);
 
@@ -7113,6 +7208,59 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
 static int is_eweadn_x23se(const octans_hid_info_t *info) {
     return info->vid == 0xA8A5u && info->pid == 0x2255u &&
            _wcsicmp(info->product, L"EWEADN X23SE") == 0;
+}
+
+/* MLOONG PLANET (名龙星球) MX302: official MLOONG HUB MX302 v1.0.8 descriptor lists
+ * productNames "MX302", "ML MX302", "MX302 2.4G", "ML MX302 2.4G" (Windows exposes the
+ * 2.4G variant as "ML MX302_2.4G"). Normalize case and spaces/_/- only for exact v1
+ * matching; MX302 V2 shares the same A8A4/A8A5:2255 IDs and must stay unmatched here. */
+static int mloong_mx302_norm(const wchar_t *product, char out[32]) {
+    if (!product || !out) return 0;
+    size_t n = 0;
+    for (size_t i = 0; product[i] && n + 1u < 32u; ++i) {
+        wchar_t c = product[i];
+        if (c == L' ' || c == L'_' || c == L'-') continue;
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+        if (!((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'.')) return 0;
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return n > 0u;
+}
+
+static int is_mloong_mx302_family(const octans_hid_info_t *info) {
+    if (!info) return 0;
+    if ((info->vid != 0xA8A4u && info->vid != 0xA8A5u) || info->pid != 0x2255u) return 0;
+    char n[32];
+    if (!mloong_mx302_norm(info->product, n)) return 0;
+    return strncmp(n, "mx302", 5u) == 0 || strncmp(n, "mlmx302", 7u) == 0;
+}
+
+static int is_mloong_mx302_v1(const octans_hid_info_t *info) {
+    if (!is_mloong_mx302_family(info)) return 0;
+    char n[32];
+    if (!mloong_mx302_norm(info->product, n)) return 0;
+    return strcmp(n, "mx302") == 0 || strcmp(n, "mlmx302") == 0 ||
+           strcmp(n, "mx3022.4g") == 0 || strcmp(n, "mlmx3022.4g") == 0;
+}
+
+int octans_proto_is_mloong_mx302_v1(const octans_hid_info_t *info) {
+    return is_mloong_mx302_v1(info);
+}
+
+int octans_proto_is_mloong_mx302_bt_name(const wchar_t *name) {
+    if (!name) return 0;
+    char n[32];
+    size_t pos = 0;
+    for (size_t i = 0; name[i] && pos + 1u < sizeof(n); ++i) {
+        wchar_t c = name[i];
+        if (c == L' ' || c == L'_' || c == L'-') continue;
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+        if (!((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'.')) return 0;
+        n[pos++] = (char)c;
+    }
+    n[pos] = '\0';
+    return pos > 0u && (strcmp(n, "mlmx302bt") == 0 || strcmp(n, "mx302bt") == 0);
 }
 
 static int is_eweadn_s9(const octans_hid_info_t *info) {
@@ -7743,6 +7891,19 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    if (e->variant == VAR_INDEP_MLOONG_MX302) {
+        if (!is_mloong_mx302_v1(info)) return 0;
+        int wired = (e->flags & PROTO_F_WIRED) != 0u;
+        if (wired != (info->vid == 0xA8A4u)) return 0;
+        return !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
+               info->interface_num == 2 && info->usage_page == 0xFF01u && info->usage == 0x0010u &&
+               info->input_len == 65u && info->output_len == 65u && info->feature_len == 0u;
+    }
+    /* The MX302 family shares A8A4/A8A5:2255 with EWEADN X23 Pro/SE and MCHOSE rows.
+     * Claim only the verified MX302 v1 product names above so the old rows (and their
+     * multi-scheme probes) never touch this model, and V2 stays unmatched rather than
+     * receiving an unverified query. */
+    if (is_mloong_mx302_family(info)) return 0;
     if (rog_aimpoint(info->vid, info->pid) || e->variant == VAR_ROG_AIMPOINT)
         return e->variant == VAR_ROG_AIMPOINT && rog_aimpoint(vid, pid) && pid == info->pid &&
                !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
@@ -13579,6 +13740,47 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             ok = query_eweadn_s9(&dev, (e->flags & PROTO_F_WIRED) != 0, out);
         } else if (e->variant == VAR_INDEP_VGN_YJX && dev.output_len == 65u && dev.can_read) {
             ok = query_vgn_yjx(&dev, out);
+        } else if (e->variant == VAR_INDEP_MLOONG_MX302 && dev.output_len == 65u &&
+                   dev.input_len == 65u && dev.can_read) {
+            /* Official MLOONG HUB MX302 plugin read-only requests: GET_BATTERY (0x30)
+             * and, on the 2.4G receiver, GET_MOUSE_STATUS (0xED). The receiver answers
+             * GET_BATTERY from its cache even when the mouse is OFF, in Bluetooth mode
+             * or using USB charging (link status == 1 unavailable), so only status > 1
+             * confirms a live 2.4G link; an unavailable link yields an offline reading
+             * instead of a bogus 100%/2.4G card. The wired A8A4 collection is always
+             * live while enumerated and never runs the receiver link-status gate. */
+            octans_proto_build_mloong_mx302(req);
+            if (hid_write_intr_or_out(&dev, req, 65u) == 0) {
+                for (int t = 0; t < 6 && !ok; ++t) {
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
+                    if (n <= 0) break;
+                    if (octans_proto_parse_mloong_mx302(resp, (size_t)n, out)) ok = 1;
+                }
+            }
+            if (out->conn == OCTANS_CONN_DONGLE_24G) {
+                octans_proto_build_mloong_mx302_status(req);
+                int status = -1;
+                if (hid_write_intr_or_out(&dev, req, 65u) == 0) {
+                    for (int t = 0; t < 6 && status < 0; ++t) {
+                        int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
+                        if (n <= 0) break;
+                        int st = -1;
+                        if (octans_proto_parse_mloong_mx302_status(resp, (size_t)n, &st))
+                            status = st;
+                    }
+                }
+                if (status >= 0) {
+                    out->link_online = (status > 1) ? 1u : 0u;
+                    if (status <= 1) {
+                        out->valid = 0;
+                        out->battery_percent = -1;
+                        out->asleep = 0;
+                        out->offline = 1;
+                        out->power_state = OCTANS_PWR_OFFLINE;
+                        ok = 1;
+                    }
+                }
+            }
         } else if (e->variant == VAR_INDEP_EWEADN_FREQ && is_eweadn_x23se(info) &&
                    info->usage_page == 0xFF01u && info->usage == 0x0010u && info->interface_num == 2 &&
                    (info->input_len == 64u || info->input_len == 65u) &&

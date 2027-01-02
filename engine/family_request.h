@@ -427,6 +427,10 @@ int octans_proto_apply_eweadn_s9_result(const char *model_name,
                                         octans_proto_reading_t *out);
 void octans_proto_build_eweadn_freq(int scheme_c, uint8_t out65[65]);
 int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_mloong_mx302(uint8_t out65[65]);
+int octans_proto_parse_mloong_mx302(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_mloong_mx302_status(uint8_t out65[65]);
+int octans_proto_parse_mloong_mx302_status(const uint8_t *buf, size_t len, int *out_status);
 int octans_proto_parse_eweadn_x23se(const uint8_t *buf, size_t len, int scheme_c, octans_proto_reading_t *out);
 void octans_proto_build_vgn_yjx(uint8_t command, uint8_t out65[65]);
 int octans_proto_parse_vgn_yjx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -556,6 +560,10 @@ int octans_proto_parse_leadjoy_xeno(const uint8_t *buf, size_t len, octans_proto
 
 /** Check whether a proto_entry_t matches an enumerated HID interface. */
 int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info);
+/** Exact v1 product-name guard (MX302 / ML MX302 / *_2.4G), shared with broad-scan auto-rule policy. */
+int octans_proto_is_mloong_mx302_v1(const octans_hid_info_t *info);
+/** Match the Windows Bluetooth device name exposed by MX302 v1: "ML MX302_BT" / "MX302_BT". */
+int octans_proto_is_mloong_mx302_bt_name(const wchar_t *name);
 
 /* Only new A HUB models require an embedded wired PID. */
 static inline uint16_t octans_rapoo_model_pid(uint16_t pid) {

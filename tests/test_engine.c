@@ -17054,7 +17054,715 @@ static void test_rose_budsfeel(void) {
     }
 }
 
+static void test_mloong_mx302_mode_matrix(void) {
+    octans_proto_reading_t r;
+
+    /* Official MLOONG HUB MX302 v1.0.8 (MX302-1.0.8-590eff0b68342392.device)
+     * GET_BATTERY request: report 0x00 + 55 30 A5 0B 2E 01 01 01 + zero padding. */
+    uint8_t req[65];
+    memset(req, 0xEE, sizeof(req));
+    octans_proto_build_mloong_mx302(req);
+    ASSERT_EQ_INT(0x00, req[0]);
+    ASSERT_EQ_INT(0x55, req[1]);
+    ASSERT_EQ_INT(0x30, req[2]);
+    ASSERT_EQ_INT(0xA5, req[3]);
+    ASSERT_EQ_INT(0x0B, req[4]);
+    ASSERT_EQ_INT(0x2E, req[5]);
+    ASSERT_EQ_INT(0x01, req[6]);
+    ASSERT_EQ_INT(0x01, req[7]);
+    ASSERT_EQ_INT(0x01, req[8]);
+    for (int i = 9; i < 65; ++i) ASSERT_EQ_INT(0, req[i]);
+
+    /* Official GET_MOUSE_STATUS (0xED) request and link-status parser.
+     * Captured receiver replies: live 2.4G = status 0x02, OFF/BT/USB charging = 0x01. */
+    uint8_t sreq[65];
+    memset(sreq, 0xEE, sizeof(sreq));
+    octans_proto_build_mloong_mx302_status(sreq);
+    ASSERT_EQ_INT(0x00, sreq[0]);
+    ASSERT_EQ_INT(0x55, sreq[1]);
+    ASSERT_EQ_INT(0xED, sreq[2]);
+    for (int i = 3; i < 65; ++i) ASSERT_EQ_INT(0, sreq[i]);
+    int mst = -1;
+    uint8_t st_online[65] = {0x00, 0xAA, 0xED, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x02};
+    uint8_t st_offline[65] = {0x00, 0xAA, 0xED, 0x00, 0x02, 0x01, 0x00, 0x00, 0x00, 0x01};
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302_status(st_online, sizeof(st_online), &mst));
+    ASSERT_EQ_INT(2, mst);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302_status(st_offline, sizeof(st_offline), &mst));
+    ASSERT_EQ_INT(1, mst);
+    /* Unsolicited transition notifications seen on the receiver (AA ED AE ..). */
+    uint8_t st_n_off[65] = {0x00, 0xAA, 0xED, 0xAE, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01};
+    uint8_t st_n_on[65] = {0x00, 0xAA, 0xED, 0xAE, 0x06, 0x01, 0x01, 0x01, 0x01, 0x02};
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302_status(st_n_off, sizeof(st_n_off), &mst));
+    ASSERT_EQ_INT(1, mst);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302_status(st_n_on, sizeof(st_n_on), &mst));
+    ASSERT_EQ_INT(2, mst);
+    /* 64-byte WebHID form without Win32 Report ID; wrong headers/length rejected. */
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302_status(st_online + 1, 64, &mst));
+    ASSERT_EQ_INT(2, mst);
+    ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302_status(st_online, 63, &mst));
+    uint8_t st_bad[65];
+    memcpy(st_bad, st_online, sizeof(st_bad)); st_bad[2] = 0x30;
+    ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302_status(st_bad, sizeof(st_bad), &mst));
+    memcpy(st_bad, st_online, sizeof(st_bad)); st_bad[1] = 0xAB;
+    ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302_status(st_bad, sizeof(st_bad), &mst));
+
+    /* Real hardware frames captured from Win32 ReadFile (65 bytes incl. Report ID 0):
+     * byte 2 is 0xA5, byte 3 is a varying sequence (0x71 / 0x72). */
+    uint8_t dis[65] = {0x00, 0xAA, 0x30, 0xA5, 0x71, 0x0A, 0x01, 0x01, 0x01, 0x64, 0x00};
+    uint8_t chg[65] = {0x00, 0xAA, 0x30, 0xA5, 0x72, 0x0A, 0x01, 0x01, 0x01, 0x64, 0x01};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(0, r.cached_reading);
+    ASSERT_EQ_INT(0, r.asleep);
+    ASSERT_EQ_INT(0, r.offline);
+    /* Parser keeps the raw level/flag pair exactly as reported by hardware. */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(chg, sizeof(chg), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(chg, sizeof(chg), VAR_INDEP_MLOONG_MX302, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    /* Mid-charge levels are reported untouched. */
+    uint8_t mid[65] = {0x00, 0xAA, 0x30, 0xA5, 0x72, 0x0A, 0x01, 0x01, 0x01, 85, 0x01};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(mid, sizeof(mid), &r));
+    ASSERT_EQ_INT(85, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* Charge terminated: wired + 100% + charging flag 0 is FULL (blue LED).
+     * The same 100% + flag 0 on the 2.4G receiver is an ordinary full battery. */
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* 64-byte WebHID input report (no leading Windows Report ID) is also accepted. */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis + 1, 64, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* 0% is a valid real empty reading, not unknown. Official plugin clamps 0..100. */
+    dis[9] = 0;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(0, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+    dis[9] = 85;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(85, r.battery_percent);
+    dis[9] = 100;
+
+    /* Flag 2 means charge complete / full (blue LED), 100% with no 99% cap. */
+    chg[10] = 2;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(chg, sizeof(chg), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    chg[10] = 1;
+
+    /* Bad / offline / wrong-echo packets must be rejected, never turned into 0%. */
+    uint8_t bad[65];
+    memcpy(bad, dis, sizeof(bad));
+    bad[0] = 0x01; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, dis, sizeof(bad));
+    bad[1] = 0xAB; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, dis, sizeof(bad));
+    bad[2] = 0x31; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    /* Header byte 2 and the sequence byte are variable on hardware (A5/71, A5/72). */
+    memcpy(bad, dis, sizeof(bad));
+    bad[3] = 0x5A; bad[4] = 0x0B;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    memcpy(bad, dis, sizeof(bad));
+    bad[5] = 0x0B; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, dis, sizeof(bad));
+    bad[6] = 2; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, dis, sizeof(bad));
+    bad[9] = 101; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, chg, sizeof(bad));
+    bad[10] = 3; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    uint8_t zero[65] = {0};
+    ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(zero, sizeof(zero), &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(dis, 63, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(dis, 64, &r));
+
+    /* Interface matching: exact official descriptor names, collection and sizes. */
+    octans_hid_info_t h;
+    memset(&h, 0, sizeof(h));
+    h.vid = 0xA8A5u; h.pid = 0x2255u;
+    h.usage_page = 0xFF01u; h.usage = 0x0010u; h.interface_num = 2;
+    h.input_len = 65u; h.output_len = 65u; h.feature_len = 0u;
+    wcscpy(h.manufacturer, L"YJX-CHIP");
+    wcscpy(h.product, L"ML MX302_2.4G");
+    ASSERT_EQ_INT((int)VAR_INDEP_MLOONG_MX302, first_matching_variant_info(&h));
+    int hits = 0;
+    const proto_entry_t *hit = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &h)) { ++hits; hit = &g_protocols[i]; }
+    }
+    ASSERT_EQ_INT(1, hits);
+    ASSERT_TRUE(hit != NULL && !strcmp(hit->brand, "MLOONG") && !strcmp(hit->name, "MLOONG MX302"));
+    ASSERT_TRUE(hit != NULL && (hit->flags & PROTO_F_WIRED) == 0);
+
+    /* Wired USB charging collection A8A4:2255 "ML MX302". */
+    h.vid = 0xA8A4u;
+    wcscpy(h.product, L"ML MX302");
+    ASSERT_EQ_INT((int)VAR_INDEP_MLOONG_MX302, first_matching_variant_info(&h));
+    hits = 0; hit = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &h)) { ++hits; hit = &g_protocols[i]; }
+    }
+    ASSERT_EQ_INT(1, hits);
+    ASSERT_TRUE(hit != NULL && (hit->flags & PROTO_F_WIRED) != 0);
+    ASSERT_TRUE(hit != NULL && hit->conn == OCTANS_CONN_WIRED);
+
+    /* Official name list variants (spaces/underscore/case) match. */
+    const wchar_t *names[] = {L"MX302", L"ML MX302", L"MX302 2.4G", L"ML MX302 2.4G",
+                              L"ml mx302_2.4g"};
+    for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
+        wcscpy(h.product, names[i]);
+        ASSERT_EQ_INT((int)VAR_INDEP_MLOONG_MX302, first_matching_variant_info(&h));
+    }
+    /* Same-VID sibling models / wrong collection must not be claimed. */
+    wcscpy(h.product, L"ML MX302 V2");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    wcscpy(h.product, L"ML MX302 V2 2.4G");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    wcscpy(h.product, L"ML MX302 PRO");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    wcscpy(h.product, L"ML MX302X");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    wcscpy(h.product, L"EWEADN X23 Pro");
+    h.vid = 0xA8A5u;
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_FREQ, first_matching_variant_info(&h));
+    h.vid = 0xA8A4u;
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_FREQ, first_matching_variant_info(&h));
+    wcscpy(h.product, L"EWEADN X23SE");
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_FREQ, first_matching_variant_info(&h));
+    wcscpy(h.product, L"ML MX302_2.4G");
+    h.vid = 0xA8A4u;
+    ASSERT_EQ_INT((int)VAR_INDEP_MLOONG_MX302, first_matching_variant_info(&h)); /* product names shared by both IDs per descriptor */
+    h.vid = 0xA8A5u;
+    h.interface_num = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.interface_num = 2; h.input_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.input_len = 65u; h.output_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.output_len = 65u; h.feature_len = 1u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.feature_len = 0u; h.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.is_bluetooth = 0; h.is_system_exclusive = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.is_system_exclusive = 0;
+    ASSERT_TRUE(octans_proto_is_mloong_mx302_v1(&h));
+    /* A persisted Auto2 rule from an earlier broad scan (the MCHOSE G7 fallback
+     * that old builds saved when the bad parser rejected the real 0xA5 reply)
+     * must be rejected for MX302 v1 so the built-in MLOONG row wins. */
+    wchar_t auto_ini[512];
+    octans_broad_format_rule_ini(&h, OCTANS_DEV_MOUSE, "mchose_g7", 1, auto_ini, ARRAYSIZE(auto_ini));
+    octans_user_rule_t auto_rule;
+    memset(&auto_rule, 0, sizeof(auto_rule));
+    ASSERT_EQ_INT(1, (int)octans_user_rules_parse_text(auto_ini, &auto_rule, 1));
+    ASSERT_TRUE(auto_rule.is_auto);
+    ASSERT_TRUE(auto_rule.template_variant == VAR_INDEP_MCHOSE_G7);
+    ASSERT_TRUE(!octans_broad_rule_allowed(&auto_rule, &h, 1, 0));
+    wcscpy(h.product, L"ML MX302 V2");
+    ASSERT_TRUE(!octans_proto_is_mloong_mx302_v1(&h));
+    wcscpy(h.product, L"ML MX302_2.4G");
+    h.vid = 0xA8A4u; h.interface_num = 2;
+    wcscpy(h.product, L"ML MX302");
+    ASSERT_TRUE(octans_proto_is_mloong_mx302_v1(&h));
+
+    /* Dual-mode merge: receiver A8A5 + USB charging A8A4 -> one 2.4G card (same key
+     * as the previous 2.4G card dev:a8a5:mlmx30224g so existing pins/scales/styles
+     * survive). While charging the wired gauge is authoritative; the receiver keeps
+     * returning a stale cached percentage (observed 80% while the wired side was full). */
+    octans_proto_reading_t radio, wired;
+    octans_reading_init(&radio);
+    radio.vid = 0xA8A5u; radio.pid = 0x2255u;
+    radio.kind = OCTANS_DEV_MOUSE; radio.conn = OCTANS_CONN_DONGLE_24G;
+    radio.valid = 1; radio.battery_percent = 87; radio.power_state = OCTANS_PWR_DISCHARGING;
+    wcscpy(radio.brand, L"MLOONG"); wcscpy(radio.name, L"MLOONG MX302");
+    strcpy(radio.stable_id, "a8a5:mx302");
+    octans_reading_init(&wired);
+    wired.vid = 0xA8A4u; wired.pid = 0x2255u;
+    wired.kind = OCTANS_DEV_MOUSE; wired.conn = OCTANS_CONN_WIRED;
+    wired.valid = 1; wired.battery_percent = 100; wired.power_state = OCTANS_PWR_CHARGING;
+    wcscpy(wired.brand, L"MLOONG"); wcscpy(wired.name, L"MLOONG MX302");
+    strcpy(wired.stable_id, "a8a4:mx302");
+    octans_proto_reading_t wired_mid = wired;
+    wired_mid.battery_percent = 82;
+    /* Receiver link-offline (0xED status 1) sample emitted by the runner while the
+     * mouse is on Bluetooth / OFF / USB charging: never carries a battery value. */
+    octans_proto_reading_t radio_off = radio;
+    radio_off.valid = 0;
+    radio_off.battery_percent = -1;
+    radio_off.offline = 1;
+    radio_off.link_online = 0;
+    radio_off.power_state = OCTANS_PWR_OFFLINE;
+
+    octans_merge_state_t m;
+    octans_device_view_t v[2];
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        octans_merge_init(&m);
+        octans_proto_reading_t pair[2] = {reverse ? wired_mid : radio_off, reverse ? radio_off : wired_mid};
+        octans_merge_apply(&m, pair, 2, 1000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+        ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+        ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+        ASSERT_EQ_INT(82, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+        ASSERT_EQ_INT(0, wcscmp(v[0].name, L"MLOONG MX302"));
+        ASSERT_EQ_INT(0, wcscmp(v[0].brand, L"MLOONG"));
+    }
+
+    /* Wired-only cold start keeps the same card key/name and reports the wired
+     * 100% raw frame (charging flag stays set while USB power is present). */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &wired, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    octans_merge_apply(&m, &radio, 1, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(87, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+
+    /* Receiver-only cold start and 2.4G re-plug after wired-only. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &radio, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(87, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+
+    /* Wired reply is authoritative while the cable is attached: the receiver's
+     * cached 80% / offline sample never overrides it and the card is Wired. */
+    octans_proto_reading_t sat_pair[2] = {radio_off, wired};
+    octans_merge_apply(&m, sat_pair, 2, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    octans_merge_apply(&m, sat_pair, 2, 32000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+
+    /* Cold start with receiver offline + wired cable at 100%/charging: one
+     * Wired card showing the wired 100% (the blue-LED case reported by the user). */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, sat_pair, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+
+    /* Wired-only charge: below 100% keeps the reported level; reaching 100% follows
+     * the wired raw frame without being dragged back to a stale wireless value. */
+    octans_merge_init(&m);
+    octans_proto_reading_t wired_low = wired;
+    wired_low.battery_percent = 85;
+    octans_merge_apply(&m, &wired_low, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(85, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    octans_merge_apply(&m, &wired, 1, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+
+    /* Explicit full flag from the parser stays FULL at 100%. */
+    octans_proto_reading_t wired_full = wired;
+    wired_full.power_state = OCTANS_PWR_FULL;
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &wired_full, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)v[0].power_state);
+
+    /* Bluetooth mode: Windows reports BLE name "ML MX302_BT" (cod=0 -> generic Other).
+     * Engine maps it to MOUSE/MLOONG/MX302, and merge shares the canonical 2.4G key.
+     * While the dongle stays plugged it keeps returning a cached receiver sample (and
+     * old charging state); without a cable the live BT link must win over that stale
+     * sample and remain one card. With the wired collection present the hardware has
+     * already left BT, so wired charging must win over the lingering BLE reading. */
+    const wchar_t *bt_names[] = {L"ML MX302_BT", L"ML MX302 BT", L"ml mx302_bt", L"MX302_BT"};
+    for (size_t i = 0; i < ARRAYSIZE(bt_names); ++i)
+        ASSERT_TRUE(octans_proto_is_mloong_mx302_bt_name(bt_names[i]));
+    ASSERT_TRUE(!octans_proto_is_mloong_mx302_bt_name(L"ML MX302 V2_BT"));
+    ASSERT_TRUE(!octans_proto_is_mloong_mx302_bt_name(L"ML MX302 PRO_BT"));
+    ASSERT_TRUE(!octans_proto_is_mloong_mx302_bt_name(L"ML MX302"));
+
+    octans_proto_reading_t bt;
+    octans_reading_init(&bt);
+    bt.kind = OCTANS_DEV_MOUSE; bt.conn = OCTANS_CONN_BLUETOOTH;
+    bt.valid = 1; bt.battery_percent = 100; bt.power_state = OCTANS_PWR_DISCHARGING;
+    wcscpy(bt.brand, L"MLOONG"); wcscpy(bt.name, L"MLOONG MX302");
+    strcpy(bt.stable_id, "bt:aa1122334455");
+
+    const int orders[3][3] = {{0, 1, 2}, {2, 0, 1}, {1, 2, 0}};
+    for (int o = 0; o < 3; ++o) {
+        octans_proto_reading_t src[3] = {radio_off, wired, bt};
+        octans_proto_reading_t trio[3] = {src[orders[o][0]], src[orders[o][1]], src[orders[o][2]]};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, trio, 3, 1000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+        /* Cable attached while BT is still visible: hardware has already left BT
+         * and the receiver reports 0xED unavailable, so live wired charging beats
+         * the lingering BLE sample and the card is Wired Charging. */
+        ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+        ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+        ASSERT_EQ_INT(100, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+        ASSERT_EQ_INT(0, wcscmp(v[0].name, L"MLOONG MX302"));
+        ASSERT_EQ_INT(0, wcscmp(v[0].brand, L"MLOONG"));
+    }
+
+    /* BT drops while the 2.4G dongle is still present: same card returns to 2.4G live data. */
+    octans_merge_apply(&m, &radio, 1, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(87, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+
+    /* BT-only cold start uses the same canonical key; disconnecting BT with no receiver
+     * present drops the card promptly instead of keeping a 5-minute sleeping ghost. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &bt, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)v[0].conn);
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    octans_merge_apply(&m, &bt, 0, 16000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 2));
+}
+
+static octans_proto_reading_t mx302_test_reading(uint16_t vid, octans_conn_kind_t conn,
+                                                 int pct, octans_power_state_t pwr,
+                                                 const char *stable_id) {
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    r.vid = vid;
+    r.pid = vid ? 0x2255u : 0u;
+    r.kind = OCTANS_DEV_MOUSE;
+    r.conn = conn;
+    r.valid = 1;
+    r.battery_percent = (int8_t)pct;
+    r.power_state = pwr;
+    wcscpy(r.brand, L"MLOONG");
+    wcscpy(r.name, L"MLOONG MX302");
+    strcpy(r.stable_id, stable_id);
+    return r;
+}
+
+#define MX302_ASSERT_CARD(view, expected_conn, expected_pct, expected_pwr) do { \
+    ASSERT_EQ_INT(0, strcmp((view).id, "dev:a8a5:mlmx30224g")); \
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)(view).kind); \
+    ASSERT_EQ_INT((int)(expected_conn), (int)(view).conn); \
+    ASSERT_EQ_INT((expected_pct), (view).battery_percent); \
+    ASSERT_EQ_INT((int)(expected_pwr), (int)(view).power_state); \
+    ASSERT_EQ_INT(0, wcscmp((view).brand, L"MLOONG")); \
+} while (0)
+
+/* Full 3-position switch (2.4G / OFF / Bluetooth) x USB cable (unplugged/plugged)
+ * x 2.4G receiver (unplugged/plugged) = 12 steady states plus every directed
+ * transition. Hardware ground truth captured on 2027-01-02 from the MX302:
+ * - receiver A8A5:2255 stays enumerated whenever plugged and always answers
+ *   GET_BATTERY with its last cached frame, but official GET_MOUSE_STATUS (0xED)
+ *   returns 0x01 unavailable unless the mouse has a live 2.4G wireless link
+ *   (0x02 online). The runner emits an offline reading for status 0x01, so a
+ *   receiver sample can never pose as 100% 2.4G while OFF / BT / USB charging;
+ * - USB A8A4:2255 is enumerated only while the cable is attached and is the
+ *   only live data/charge link while plugged (regardless of switch position);
+ * - BLE "ML MX302_BT" exists only while the mouse is in Bluetooth mode with no
+ *   cable; a lingering BLE reading loses to wired charging (195 > 185);
+ * - no source -> no card: all MX302 links drop promptly (no 5-minute sleeping ghost). */
+static octans_proto_reading_t mx302_test_offline_radio(int stale_pct) {
+    octans_proto_reading_t r = mx302_test_reading(0xA8A5u, OCTANS_CONN_DONGLE_24G,
+                                                 stale_pct, OCTANS_PWR_OFFLINE, "a8a5:mx302");
+    r.valid = 0;
+    r.offline = 1;
+    r.link_online = 0;
+    return r;
+}
+
+static void test_mloong_mx302_twelve_state_matrix(void) {
+    octans_proto_reading_t r73 = mx302_test_reading(0xA8A5u, OCTANS_CONN_DONGLE_24G,
+                                                    73, OCTANS_PWR_DISCHARGING, "a8a5:mx302");
+    octans_proto_reading_t w100 = mx302_test_reading(0xA8A4u, OCTANS_CONN_WIRED,
+                                                     100, OCTANS_PWR_CHARGING, "a8a4:mx302");
+    octans_proto_reading_t w85 = mx302_test_reading(0xA8A4u, OCTANS_CONN_WIRED,
+                                                    85, OCTANS_PWR_CHARGING, "a8a4:mx302");
+    octans_proto_reading_t bt64 = mx302_test_reading(0u, OCTANS_CONN_BLUETOOTH,
+                                                     64, OCTANS_PWR_DISCHARGING, "bt:aa1122334455");
+    octans_proto_reading_t bt55 = mx302_test_reading(0u, OCTANS_CONN_BLUETOOTH,
+                                                     55, OCTANS_PWR_DISCHARGING, "bt:aa1122334455");
+    /* Offline receiver reading: 0xED status 1 (OFF / BT / cable attached). The
+     * stale_pct=100 variant proves an offline frame can never leak a cached 100%. */
+    octans_proto_reading_t roff = mx302_test_offline_radio(-1);
+    octans_proto_reading_t roff_stale = mx302_test_offline_radio(100);
+    octans_merge_state_t m;
+    octans_device_view_t v[4];
+    static const int perms[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2},
+                                    {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+
+    /* ---------------- 12 steady states, cold start ---------------- */
+    /* 2.4G switch */
+    /* (1) 2.4G, cable unplugged, receiver plugged: live 2.4G wireless. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &r73, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_DONGLE_24G, 73, OCTANS_PWR_DISCHARGING);
+    ASSERT_EQ_INT(0, wcscmp(v[0].name, L"MLOONG MX302"));
+
+    /* (2) 2.4G, cable unplugged, receiver unplugged: no link, no card. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, NULL, 0, 1000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 4));
+
+    /* (3) 2.4G, cable plugged, receiver plugged: USB wired is the only live link
+     *     (receiver 0xED=1), so Wired charging in both reading orders. */
+    for (int rev = 0; rev < 2; ++rev) {
+        octans_merge_init(&m);
+        octans_proto_reading_t pair[2] = { rev ? w100 : roff, rev ? roff : w100 };
+        octans_merge_apply(&m, pair, 2, 1000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+        MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+    }
+
+    /* (4) 2.4G, cable plugged, receiver unplugged: Wired charging. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &w85, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 85, OCTANS_PWR_CHARGING);
+
+    /* Bluetooth switch */
+    /* (5) BT, cable unplugged, receiver plugged: receiver offline + live BT -> BT. */
+    for (int rev = 0; rev < 2; ++rev) {
+        octans_merge_init(&m);
+        octans_proto_reading_t pair[2] = { rev ? bt64 : roff, rev ? roff : bt64 };
+        octans_merge_apply(&m, pair, 2, 1000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+        MX302_ASSERT_CARD(v[0], OCTANS_CONN_BLUETOOTH, 64, OCTANS_PWR_DISCHARGING);
+    }
+
+    /* (6) BT, cable unplugged, receiver unplugged: BT only. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &bt55, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_BLUETOOTH, 55, OCTANS_PWR_DISCHARGING);
+
+    /* (7) BT, cable plugged, receiver plugged: receiver offline + wired charging +
+     *     possibly lingering BLE -> Wired charging in all 6 orders. */
+    for (int p = 0; p < 6; ++p) {
+        octans_proto_reading_t src[3] = { roff, w100, bt64 };
+        octans_proto_reading_t trio[3] = {
+            src[perms[p][0]], src[perms[p][1]], src[perms[p][2]]
+        };
+        octans_merge_init(&m);
+        octans_merge_apply(&m, trio, 3, 1000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+        MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+    }
+
+    /* (8) BT, cable plugged, receiver unplugged: wired beats lingering BLE. */
+    for (int rev = 0; rev < 2; ++rev) {
+        octans_merge_init(&m);
+        octans_proto_reading_t pair[2] = { rev ? bt64 : w85, rev ? w85 : bt64 };
+        octans_merge_apply(&m, pair, 2, 1000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+        MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 85, OCTANS_PWR_CHARGING);
+    }
+
+    /* OFF switch */
+    /* (9) OFF, cable unplugged, receiver plugged: receiver 0xED=1 -> no card,
+     *     even if the offline sample still carries a cached 100% field. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &roff_stale, 1, 1000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 4));
+
+    /* (10) OFF, cable unplugged, receiver unplugged: no card. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, NULL, 0, 1000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 4));
+
+    /* (11) OFF, cable plugged, receiver plugged: charging uses USB wired -> Wired. */
+    for (int rev = 0; rev < 2; ++rev) {
+        octans_merge_init(&m);
+        octans_proto_reading_t pair[2] = { rev ? w100 : roff, rev ? roff : w100 };
+        octans_merge_apply(&m, pair, 2, 1000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+        MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+    }
+
+    /* (12) OFF, cable plugged, receiver unplugged: Wired charging. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &w100, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+
+    /* ---------------- directed transitions ---------------- */
+
+    /* 2.4G live -> switch OFF (receiver stays plugged, no cable): the card must
+     * disappear on the very first offline scan instead of showing 100% 2.4G or
+     * an Offline ghost. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &r73, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_DONGLE_24G, 73, OCTANS_PWR_DISCHARGING);
+    octans_merge_apply(&m, &roff_stale, 1, 16000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 4));
+
+    /* OFF -> 2.4G live: card appears with the real receiver battery. */
+    octans_merge_apply(&m, &r73, 1, 31000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_DONGLE_24G, 73, OCTANS_PWR_DISCHARGING);
+
+    /* 2.4G -> BT with receiver plugged: offline receiver + BLE flips immediately. */
+    octans_proto_reading_t bt_radio_off[2] = { bt64, roff };
+    octans_merge_apply(&m, bt_radio_off, 2, 46000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_BLUETOOTH, 64, OCTANS_PWR_DISCHARGING);
+    /* BT -> 2.4G live while receiver stays plugged: back to 2.4G. */
+    octans_merge_apply(&m, &r73, 1, 61000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_DONGLE_24G, 73, OCTANS_PWR_DISCHARGING);
+
+    /* 2.4G live -> plug cable (receiver plugged): Wired charging; unplug -> 2.4G. */
+    octans_proto_reading_t pair_off_wired[2] = { roff, w100 };
+    octans_merge_apply(&m, pair_off_wired, 2, 76000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+    octans_merge_apply(&m, &r73, 1, 91000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_DONGLE_24G, 73, OCTANS_PWR_DISCHARGING);
+
+    /* BT -> plug cable (receiver plugged) with lingering BLE: Wired charging;
+     * BLE disappears -> still Wired; unplug cable + BT reconnects -> BT; then
+     * BT -> plug cable with receiver absent -> Wired. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, bt_radio_off, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_BLUETOOTH, 64, OCTANS_PWR_DISCHARGING);
+    octans_proto_reading_t trio_bt[3] = { roff, bt64, w100 };
+    octans_merge_apply(&m, trio_bt, 3, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+    octans_merge_apply(&m, pair_off_wired, 2, 31000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+    octans_merge_apply(&m, bt_radio_off, 2, 46000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_BLUETOOTH, 64, OCTANS_PWR_DISCHARGING);
+    octans_proto_reading_t bt_wired[2] = { bt64, w100 };
+    octans_merge_apply(&m, bt_wired, 2, 61000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+
+    /* Wired charging -> unplug cable (receiver absent): no card. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &w100, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    octans_merge_apply(&m, NULL, 0, 16000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 4));
+
+    /* 2.4G live -> receiver unplugged (no cable): card disappears promptly. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &r73, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    octans_merge_apply(&m, NULL, 0, 16000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 4));
+
+    /* Wired-only cold start -> receiver attached while cable stays: still Wired
+     * (receiver reports unavailable while cable powers the mouse). */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &w100, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    octans_merge_apply(&m, pair_off_wired, 2, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+
+    /* OFF + cable (Wired) -> unplug cable and switch to 2.4G live: 2.4G card. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, pair_off_wired, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+    octans_merge_apply(&m, &r73, 1, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_DONGLE_24G, 73, OCTANS_PWR_DISCHARGING);
+
+    /* Wired-only -> unplug cable and connect BT: same card switches to Bluetooth. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &w100, 1, 1000ULL);
+    octans_merge_apply(&m, &bt64, 1, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_BLUETOOTH, 64, OCTANS_PWR_DISCHARGING);
+
+    /* BT-only -> switch to 2.4G (receiver appears online, BLE disappears). */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &bt64, 1, 1000ULL);
+    octans_merge_apply(&m, &r73, 1, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_DONGLE_24G, 73, OCTANS_PWR_DISCHARGING);
+
+    /* User alias must survive every transition and still drop promptly when any
+     * MX302 link disappears (prune must not depend on view.name). */
+    octans_merge_init(&m);
+    ASSERT_EQ_INT(0, octans_merge_set_alias(&m, "dev:a8a5:mlmx30224g", L"办公鼠标"));
+    octans_merge_apply(&m, &bt64, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_BLUETOOTH, 64, OCTANS_PWR_DISCHARGING);
+    ASSERT_EQ_INT(0, wcscmp(v[0].name, L"办公鼠标"));
+    octans_merge_apply(&m, NULL, 0, 16000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 4));
+    octans_merge_apply(&m, &w100, 1, 31000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+    ASSERT_EQ_INT(0, wcscmp(v[0].name, L"办公鼠标"));
+    octans_merge_apply(&m, pair_off_wired, 2, 46000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_WIRED, 100, OCTANS_PWR_CHARGING);
+    octans_merge_apply(&m, &roff, 1, 61000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 4));
+    octans_merge_apply(&m, &r73, 1, 76000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 4));
+    MX302_ASSERT_CARD(v[0], OCTANS_CONN_DONGLE_24G, 73, OCTANS_PWR_DISCHARGING);
+    ASSERT_EQ_INT(0, wcscmp(v[0].name, L"办公鼠标"));
+}
+#undef MX302_ASSERT_CARD
+
 int main(void) {
+    test_mloong_mx302_mode_matrix();
+    test_mloong_mx302_twelve_state_matrix();
     test_hyperx_wireless_receivers();
     test_rose_budsfeel();
     test_rapoo_nordic_routes();

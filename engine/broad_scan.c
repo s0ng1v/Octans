@@ -260,6 +260,7 @@ int octans_broad_rule_allowed(const octans_user_rule_t *rule,
     if (h->is_bluetooth || h->is_system_exclusive || h->open_error || h->usage_page < 0xFF00 ||
         h->vid == OCTANS_LOGITECH_VID || h->vid != rule->vid || h->pid != rule->pid ||
         h->usage_page != rule->usage_page || h->usage != rule->usage ||
+        octans_proto_is_mloong_mx302_v1(h) ||
         octans_proto_skip_generic_iface(h) || octans_broad_group_has_lighting(all, count, h->group_key) ||
         octans_proto_no_power_group(h, all, count) || octans_proto_rainy75_guard(h, all, count)) return 0;
     if (!_strnicmp(rule->section, "Auto2_", 6)) {
@@ -313,6 +314,9 @@ size_t octans_broad_scan_unknowns(const octans_hid_info_t *ifaces,
         if (group_hit[i] || info->vid == 0u || info->is_system_exclusive || info->is_bluetooth) continue;
         if (info->vid == OCTANS_LOGITECH_VID) continue;
         if (info->usage_page < 0xFF00u) continue;
+        /* MX302 v1 is an exact built-in row now; never let the generic probe
+         * fall back to MCHOSE G7 and persist a stale Auto2 override rule. */
+        if (octans_proto_is_mloong_mx302_v1(info)) continue;
         if (octans_proto_skip_generic_iface(info) ||
             octans_proto_no_power_group(info, ifaces, iface_count) ||
             octans_proto_rainy75_guard(info, ifaces, iface_count)) continue;
